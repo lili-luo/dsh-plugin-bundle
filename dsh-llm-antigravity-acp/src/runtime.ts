@@ -170,6 +170,8 @@ export interface SessionHealthStatus extends RouteHealthSnapshot {
 /** Snapshot reported to the settings page and quota pill. */
 export interface RuntimeStatus {
   displayName: string
+  /** Provider id the adapter is registered under (the `provider` config). */
+  provider: string
   modelDisplayNames: Record<string, string>
   state: 'idle' | 'starting' | 'ready' | 'error'
   error?: string
@@ -989,6 +991,7 @@ export class AntigravityRuntime implements AccountAdmin {
     const sessionHealth = this.collectSessionHealth()
     return {
       displayName: this.displayName(),
+      provider: this.host.config.provider,
       modelDisplayNames: this.modelDisplayNames(),
       state: this.overallState(),
       ...this.lastError !== undefined ? { error: this.lastError } : {},

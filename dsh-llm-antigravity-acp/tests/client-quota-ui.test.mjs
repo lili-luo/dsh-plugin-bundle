@@ -2482,3 +2482,44 @@ test('QuotaPill surfaces an exhausted or critically low 5-hour bottleneck while 
   assert.equal(redPct.length, 1, 'exhausted secondary row percentage uses error color')
   view.unmount()
 })
+
+test('QuotaPill and parameter rows follow the provider id the Host reports', async () => {
+  // The Host may register this adapter under a non-default `provider` id, for
+  // example when another plugin already owns `antigravity`.
+  const { registered, mount, store } = loadClientPlugin({
+    language: 'en-US',
+    remoteService: {
+      status: async () => ({
+        state: 'ready',
+        version: '1.2.3',
+        contextWindow: 1_048_576,
+        configuredContextWindow: 0,
+        defaultEffort: 'high',
+        longDecodeContinuations: 3,
+        provider: 'antigravity-acp',
+      }),
+    },
+  })
+  await flush()
+  const pill = registered.get('conversation.input.right')
+  const rows = registered.get('conversation.input.model.parameters')
+  const owner = { locked: false, dismiss() {}, reportFailure() {} }
+
+  store.setCurrent({ provider: 'antigravity', model: 'gemini-4-argon' })
+  const foreignPill = mount(pill.Component, pill.meta.inject('session-foreign'))
+  const foreignRows = mount(rows.Component, { ...rows.meta.inject('session-foreign'), ...owner })
+  await flush()
+  assert.equal(foreignPill.tree, null, 'another provider using the default id is not ours')
+  assert.equal(foreignRows.tree, null)
+  foreignPill.unmount()
+  foreignRows.unmount()
+
+  store.setCurrent({ provider: 'antigravity-acp', model: 'gemini-4-argon' })
+  const ownPill = mount(pill.Component, pill.meta.inject('session-own'))
+  const ownRows = mount(rows.Component, { ...rows.meta.inject('session-own'), ...owner })
+  await flush()
+  assert.notEqual(ownPill.tree, null, 'the configured provider id shows the quota pill')
+  assert.notEqual(ownRows.tree, null, 'the configured provider id shows the parameter rows')
+  ownPill.unmount()
+  ownRows.unmount()
+})

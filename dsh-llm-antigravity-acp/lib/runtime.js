@@ -854,6 +854,7 @@ export class AntigravityRuntime {
         const sessionHealth = this.collectSessionHealth();
         return {
             displayName: this.displayName(),
+            provider: this.host.config.provider,
             modelDisplayNames: this.modelDisplayNames(),
             state: this.overallState(),
             ...this.lastError !== undefined ? { error: this.lastError } : {},

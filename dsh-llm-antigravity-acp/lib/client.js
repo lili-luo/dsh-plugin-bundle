@@ -612,6 +612,8 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
+    // Default of the `provider` config. The Host may register the adapter under
+    // another id; the live id arrives with status (see providerOf).
     const PROVIDER = 'antigravity'
     const PACKAGE = 'dsh-llm-antigravity-acp'
     const SERVICE = 'antigravityAcp'
@@ -946,6 +948,7 @@ window.__ModuleLoader__.load({
     function useStore(store) {
       return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
     }
+    const NO_SETTINGS = { subscribe: () => () => {}, getSnapshot: () => null }
 
     // One scoped stylesheet for every control this package draws: the shipped
     // model-menu cell geometry, so a provider row inside the composer menu and
@@ -2423,7 +2426,8 @@ window.__ModuleLoader__.load({
     function QuotaPill(props) {
       const state = useStore(props.store)
       const selection = state && state.current
-      const active = !!selection && selection.provider === PROVIDER
+      const settings = useStore(props.settingsStore || NO_SETTINGS)
+      const active = !!selection && selection.provider === providerOf(settings)
       const rootRef = React.useRef(null)
       const [quota, setQuota] = React.useState(null)
       const [runtimeStatus, setRuntimeStatus] = React.useState(null)
@@ -2993,22 +2997,32 @@ window.__ModuleLoader__.load({
     }
     const createSettingsStore = () => {
       const stored = readStoredSettings()
-      return {
+      const listeners = new Set()
+      const store = {
         current: stored === null ? null : {
           configuredContextWindow: Number(stored.configuredContextWindow) || 0,
+          ...(typeof stored.provider === 'string' && stored.provider ? { provider: stored.provider } : {}),
         },
+        subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+        getSnapshot: () => store.current,
+        notify: () => { for (const listener of [...listeners]) listener() },
       }
+      return store
     }
+    /** Provider id the Host registered this adapter under. */
+    const providerOf = (settings) => (settings && typeof settings.provider === 'string' && settings.provider) || PROVIDER
     /** Remember the settings-bearing half of a status snapshot. */
     const rememberSettings = (settingsStore, status) => {
       if (!settingsStore || !status || typeof status !== 'object') return
       settingsStore.current = {
         ...settingsStore.current,
         ...(Number.isFinite(status.configuredContextWindow) ? { configuredContextWindow: status.configuredContextWindow } : {}),
+        ...(typeof status.provider === 'string' && status.provider ? { provider: status.provider } : {}),
       }
       try {
         if (typeof localStorage !== 'undefined') localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settingsStore.current))
       } catch { /* storage may be unavailable; the in-memory copy still serves */ }
+      if (typeof settingsStore.notify === 'function') settingsStore.notify()
     }
 
     /** Presentation-only aliases; the canonical model ids remain visible. */
@@ -3233,7 +3247,7 @@ window.__ModuleLoader__.load({
       const settingsStore = props.settingsStore || fallbackRef.current
       const state = useStore(props.directory.store)
       const selection = state && state.current
-      const active = !!selection && selection.provider === PROVIDER
+      const active = !!selection && selection.provider === providerOf(useStore(settingsStore))
       const [status, setStatus] = React.useState(() => settingsStore.current)
       const [busy, setBusy] = React.useState(false)
       const [openKey, setOpenKey] = React.useState(null)
@@ -3335,7 +3349,7 @@ window.__ModuleLoader__.load({
             name: 'conversation.input.right',
             id: 'antigravity-acp-quota',
             order: 1001,
-            inject: (sessionId) => ({ store: scope.modelDirectories.directoryFor(sessionId).store, client, sessionId }),
+            inject: (sessionId) => ({ store: scope.modelDirectories.directoryFor(sessionId).store, client, sessionId, settingsStore }),
           }, QuotaPill)), 'antigravity-acp: quota pill')
           scope.effect(() => scope.slots.inject('conversation.input.model.parameters', () => scope.slots.register({
             name: 'conversation.input.model.parameters',
