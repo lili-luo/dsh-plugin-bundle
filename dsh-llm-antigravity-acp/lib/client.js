@@ -612,8 +612,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react')
     const h = React.createElement
-    // Default of the `provider` config. The Host may register the adapter under
-    // another id; the live id arrives with status (see providerOf).
+    // Older Hosts omit the provider id from status.
     const PROVIDER = 'antigravity'
     const PACKAGE = 'dsh-llm-antigravity-acp'
     const SERVICE = 'antigravityAcp'
@@ -765,7 +764,7 @@ window.__ModuleLoader__.load({
         status: () => call('status'),
         /**
          * Status that never waits for the remote service. Background reads
-         * (row warm-up, live settings) use this so a page that has not mounted
+         * (quota polling, live settings) use this so a page that has not mounted
          * the service yet costs nothing instead of parking a retry loop.
          * @returns the status, or undefined when the service is not mounted.
          */
@@ -948,7 +947,6 @@ window.__ModuleLoader__.load({
     function useStore(store) {
       return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
     }
-    const NO_SETTINGS = { subscribe: () => () => {}, getSnapshot: () => null }
 
     // One scoped stylesheet for every control this package draws: the shipped
     // model-menu cell geometry, so a provider row inside the composer menu and
@@ -2426,8 +2424,8 @@ window.__ModuleLoader__.load({
     function QuotaPill(props) {
       const state = useStore(props.store)
       const selection = state && state.current
-      const settings = useStore(props.settingsStore || NO_SETTINGS)
-      const active = !!selection && selection.provider === providerOf(settings)
+      const settings = useStore(props.settingsStore)
+      const active = !!settings?.provider && selection?.provider === settings.provider
       const rootRef = React.useRef(null)
       const [quota, setQuota] = React.useState(null)
       const [runtimeStatus, setRuntimeStatus] = React.useState(null)
@@ -2984,9 +2982,8 @@ window.__ModuleLoader__.load({
       { value: 8, label: t('8x', '8 段') },
     ]
 
-    // Live settings last reported by the Host, mirrored into localStorage: the
-    // menu rows mount before any round-trip finishes, and a slow or failed
-    // status call must not leave the rows blank.
+    // Cache the window preference, never provider identity: another Host on
+    // this origin may have registered the same model under a different id.
     const SETTINGS_STORAGE_KEY = 'dsh.antigravity.settings.v1'
     const readStoredSettings = () => {
       try {
@@ -3001,7 +2998,6 @@ window.__ModuleLoader__.load({
       const store = {
         current: stored === null ? null : {
           configuredContextWindow: Number(stored.configuredContextWindow) || 0,
-          ...(typeof stored.provider === 'string' && stored.provider ? { provider: stored.provider } : {}),
         },
         subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
         getSnapshot: () => store.current,
@@ -3009,20 +3005,18 @@ window.__ModuleLoader__.load({
       }
       return store
     }
-    /** Provider id the Host registered this adapter under. */
-    const providerOf = (settings) => (settings && typeof settings.provider === 'string' && settings.provider) || PROVIDER
     /** Remember the settings-bearing half of a status snapshot. */
     const rememberSettings = (settingsStore, status) => {
       if (!settingsStore || !status || typeof status !== 'object') return
-      settingsStore.current = {
-        ...settingsStore.current,
-        ...(Number.isFinite(status.configuredContextWindow) ? { configuredContextWindow: status.configuredContextWindow } : {}),
-        ...(typeof status.provider === 'string' && status.provider ? { provider: status.provider } : {}),
-      }
+      const previous = settingsStore.current
+      const provider = typeof status.provider === 'string' && status.provider || previous?.provider || PROVIDER
+      const configuredContextWindow = Number.isFinite(status.configuredContextWindow) ? status.configuredContextWindow : previous?.configuredContextWindow ?? 0
+      if (previous?.provider === provider && previous.configuredContextWindow === configuredContextWindow) return
+      settingsStore.current = { provider, configuredContextWindow }
       try {
-        if (typeof localStorage !== 'undefined') localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settingsStore.current))
+        if (typeof localStorage !== 'undefined') localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ configuredContextWindow }))
       } catch { /* storage may be unavailable; the in-memory copy still serves */ }
-      if (typeof settingsStore.notify === 'function') settingsStore.notify()
+      settingsStore.notify()
     }
 
     /** Presentation-only aliases; the canonical model ids remain visible. */
@@ -3242,13 +3236,11 @@ window.__ModuleLoader__.load({
      * `configure`, so the next request reads the new value and the menu stays open.
      */
     function ModelParameterRows(props) {
-      const fallbackRef = React.useRef(null)
-      if (!props.settingsStore && fallbackRef.current === null) fallbackRef.current = createSettingsStore()
-      const settingsStore = props.settingsStore || fallbackRef.current
+      const { settingsStore } = props
       const state = useStore(props.directory.store)
       const selection = state && state.current
-      const active = !!selection && selection.provider === providerOf(useStore(settingsStore))
-      const [status, setStatus] = React.useState(() => settingsStore.current)
+      const settings = useStore(settingsStore)
+      const active = !!settings?.provider && selection?.provider === settings.provider
       const [busy, setBusy] = React.useState(false)
       const [openKey, setOpenKey] = React.useState(null)
       const rootRef = React.useRef(null)
@@ -3256,7 +3248,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!active) return undefined
         let live = true
-        props.client.statusNow().then((s) => { if (live && s) { rememberSettings(settingsStore, s); setStatus({ ...s }) } }).catch(() => { /* keep the last observation */ })
+        props.client.statusNow().then((s) => { if (live) rememberSettings(settingsStore, s) }).catch(() => { /* keep the last observation */ })
         return () => { live = false }
       }, [active, props.client, settingsStore])
       // Leaving the menu or locking the rows collapses any open panel.
@@ -3286,7 +3278,6 @@ window.__ModuleLoader__.load({
         setBusy(true)
         props.client.configure(patch).then((s) => {
           rememberSettings(settingsStore, s)
-          setStatus({ ...settingsStore.current, ...s })
         }, (error) => {
           fail(error instanceof Error ? error.message : String(error))
         }).finally(() => setBusy(false))
@@ -3296,7 +3287,7 @@ window.__ModuleLoader__.load({
           menu: true,
           label: t('Context', '上下文'),
           options: windowOptions(),
-          value: status ? status.configuredContextWindow ?? 0 : 0,
+          value: settings.configuredContextWindow,
           disabled: props.locked || busy,
           open: openKey === 'context',
           onToggle: (next) => setOpenKey(next ? 'context' : null),
@@ -3320,13 +3311,21 @@ window.__ModuleLoader__.load({
         const settingsStore = createSettingsStore()
         ctx.effect(() => {
           const removeStyles = ensureStyles()
-          // Warm the live settings once per page load so the menu rows paint
-          // from the cached copy instead of waiting on a round-trip.
-          let live = true
-          client.statusNow().then((s) => { if (live) rememberSettings(settingsStore, s) }).catch(() => { /* the rows fall back to the last stored copy */ })
+          // Wait for the remote even when no model is selected. Until this
+          // succeeds neither control can safely assume it owns `antigravity`.
+          let retry
+          const identify = () => {
+            if (stopped || settingsStore.current?.provider) return
+            client.status().then((s) => {
+              if (!stopped) rememberSettings(settingsStore, s)
+            }).catch(() => {
+              if (!stopped) retry = setTimeout(identify, 5_000)
+            })
+          }
+          identify()
           return () => {
             stopped = true
-            live = false
+            clearTimeout(retry)
             removeStyles()
           }
         }, 'antigravity-acp: row styles and live settings')

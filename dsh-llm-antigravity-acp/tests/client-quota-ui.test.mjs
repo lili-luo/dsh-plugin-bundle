@@ -114,6 +114,8 @@ function createMiniReact() {
             active = inst
             inst.hookIndex = 0
             const rendered = vnode.type(vnode.props)
+            if (inst.hookCount !== undefined) assert.equal(inst.hookIndex, inst.hookCount, `${vnode.type.name} changed hook count`)
+            inst.hookCount = inst.hookIndex
             active = prev
             return renderVNode(rendered, `${path}>f`)
           }
@@ -253,7 +255,7 @@ const flush = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function loadClientPlugin({ language = 'zh-CN', remoteService, sessions, uiWorkspace, clipboard, onOpen } = {}) {
+function loadClientPlugin({ language = 'zh-CN', remoteService, remoteReady = () => true, sessions, uiWorkspace, clipboard, onOpen } = {}) {
   const { React, mount } = createMiniReact()
   const listeners = new Map()
   const document = {
@@ -408,7 +410,7 @@ function loadClientPlugin({ language = 'zh-CN', remoteService, sessions, uiWorks
       fn()
     },
     get(key) {
-      if (key === 'remote.antigravityAcp') return service
+      if (key === 'remote.antigravityAcp' && remoteReady()) return service
       return undefined
     },
     inject(_deps, cb) {
@@ -447,6 +449,7 @@ test('QuotaPill (zh-CN) prioritizes weekly bucket over preceding 5h bucket in co
   assert.ok(slot, 'QuotaPill should register on conversation.input.right')
   const props = slot.meta.inject('session-1')
   const view = mount(slot.Component, props)
+  await flush() // The Host has identified the provider, but quota is still pending.
 
   // Loading state before quota resolves
   const loadingBtn = findOne(view.tree, (n) => n.tag === 'button')
@@ -2522,4 +2525,68 @@ test('QuotaPill and parameter rows follow the provider id the Host reports', asy
   assert.notEqual(ownRows.tree, null, 'the configured provider id shows the parameter rows')
   ownPill.unmount()
   ownRows.unmount()
+})
+
+test('composer waits for provider identity before querying quota and follows late status without remounting', async () => {
+  const { promise, resolve } = Promise.withResolvers()
+  const requests = []
+  const { registered, mount, store, intervals } = loadClientPlugin({
+    remoteService: {
+      status: () => promise,
+      quota: async ({ model }) => { requests.push(model); return { groups: [] } },
+    },
+  })
+  const pill = registered.get('conversation.input.right')
+  const rows = registered.get('conversation.input.model.parameters')
+  const pillView = mount(pill.Component, pill.meta.inject('session-late'))
+  const rowsView = mount(rows.Component, rows.meta.inject('session-late'))
+  await flush()
+  assert.deepEqual(requests, [], 'the default id may belong to another plugin')
+  assert.equal(pillView.tree, null)
+  assert.equal(rowsView.tree, null)
+
+  store.setCurrent({ provider: 'custom-acp', model: 'gemini-4-argon' })
+  resolve({ provider: 'custom-acp', configuredContextWindow: 512000 })
+  await flush()
+  assert.deepEqual(requests, ['gemini-4-argon'])
+  assert.notEqual(pillView.tree, null)
+  assert.match(textOf(rowsView.tree), /512K/)
+  store.setCurrent({ provider: 'antigravity', model: 'gemini-4-argon' })
+  assert.equal(pillView.tree, null)
+  assert.equal(rowsView.tree, null)
+  assert.equal(intervals.size, 0)
+  pillView.unmount()
+  rowsView.unmount()
+})
+
+test('a remote mounted after plugin startup identifies a custom provider without opening settings', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let ready = false
+  const { registered, mount, store } = loadClientPlugin({
+    remoteReady: () => ready,
+    remoteService: { status: async () => ({ provider: 'custom-acp' }) },
+  })
+  store.setCurrent({ provider: 'custom-acp', model: 'gemini-4-argon' })
+  const pill = registered.get('conversation.input.right')
+  const view = mount(pill.Component, pill.meta.inject('session-late-remote'))
+  assert.equal(view.tree, null)
+  ready = true
+  t.mock.timers.tick(400)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.notEqual(view.tree, null)
+  view.unmount()
+})
+
+test('parameter rows keep their hooks across an empty model selection', async () => {
+  const { registered, mount, store } = loadClientPlugin()
+  await flush()
+  const rows = registered.get('conversation.input.model.parameters')
+  store.setCurrent(null)
+  const view = mount(rows.Component, rows.meta.inject('session-empty'))
+  assert.equal(view.tree, null)
+  store.setCurrent({ provider: 'antigravity', model: 'gemini-4-argon' })
+  assert.notEqual(view.tree, null)
+  store.setCurrent(null)
+  assert.equal(view.tree, null)
+  view.unmount()
 })

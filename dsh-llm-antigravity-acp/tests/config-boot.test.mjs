@@ -79,10 +79,10 @@ after(async () => {
  * Build a runtime the way the plugin does: the account list is a live view over
  * the stored service, and every account runs the scripted fake CLI.
  */
-function makeRuntime(accounts) {
+function makeRuntime(accounts, provider = 'antigravity') {
   const home = mkdtempSync(join(tmpdir(), 'agy-acp-boot-'))
   const config = {
-    provider: 'antigravity', displayName: 'Antigravity', command: fake, home,
+    provider, displayName: 'Antigravity', command: fake, home,
     accounts,
     contextWindow: 0, defaultEffort: 'high', autoPatch: false, patchScript: join(home, 'missing.py'),
     maxLiveSessions: 16, idleSessionTtlMs: 600_000, parkSettleMs: 80, keepAliveMs: 1_000,
@@ -215,6 +215,11 @@ test('an account added to the live list reaches the account pool on the next app
   const status = runtime.configure({ accounts: view.get() })
   assert.deepEqual(status.accounts.map(row => row.id), [SYSTEM_ACCOUNT_ID, 'acc-1'])
   assert.deepEqual(buildLayouts({ home: '', accounts: view.get() }).map(layout => layout.id), [SYSTEM_ACCOUNT_ID, 'acc-1'])
+})
+
+test('status reports a non-default provider id to the browser', () => {
+  const { runtime } = makeRuntime([], 'custom-acp')
+  assert.equal(runtime.status().provider, 'custom-acp')
 })
 
 test('an empty account list boots with a normal status and no account rows', () => {
