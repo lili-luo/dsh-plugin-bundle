@@ -154,7 +154,7 @@ qoder --acp --strict-mcp-config --allowed-mcp-server-names <server> \
 
 - **DSH 版本**：`>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0`。早期 DSH 0.2 无 `LlmError.fromFailure` 时自动回退构造函数；前端优先读取 `remote:qoderIntlAcp`，缺失目标方法时回退 `remote.qoderIntlAcp`。
 - **无采样参数通道**：ACP 不传 `temperature`、`maxTokens` 等参数；权限一旦拒绝即终止该轮回合（`--allowed-tools` 预授权使正常调用不触发权限请求）。
-- **上下文窗口与历史重放**：底层始终静默向 `qoder --acp` 传入 `--context-window 1000000`（Qoder 1.2.4 下支持 1M 的 19 款模型保持百万上下文，仅 `Efficient` 上限 200K）；同时可在输入框模型菜单的「上下文」行实时选择 DSH 档位（`自动 (1M)` / `900K` / `512K` / `256K`），控制上下文占用显示与自动压缩阈值；历史改写/压缩重放预算 1.5 MiB（硬上限 2 MiB），超限显式报错。
+- **上下文窗口与历史重放**：底层始终静默向 `qoder --acp` 传入 `--context-window 1000000` 并默认开启 `QODER_EXPOSE_TOKEN_USAGE=1` 解锁真实 token 与缓存命中计数（Qoder 1.2.4 下支持 1M 的 19 款模型保持百万上下文，仅 `Efficient` 上限 200K）；同时可在输入框模型菜单的「上下文」行实时选择 DSH 档位（`自动 (1M)` / `900K` / `512K` / `256K`），控制上下文占用显示与自动压缩阈值；历史改写/压缩重放预算 1.5 MiB（硬上限 2 MiB），超限显式报错。
 - **协议演进**：六层参数与 `_meta` 形状按 Qoder CLI 1.2.x 实测整理，上游变更时可运行 `node tests/probe-real-qoder.mjs` 手动复验。
 
 ## 开发

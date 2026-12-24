@@ -2512,10 +2512,18 @@ export class QoderRuntime {
   }
 
   private async consumeStepUsage(conv: Conversation, model: string, effort: Effort): Promise<TokenUsage | undefined> {
-    let batch = conv.usageTracker?.consumeStepBatch()
-    if (batch === undefined && conv.usageTracker?.hasTranscriptFile() === true) {
-      await delay(25)
-      batch = conv.usageTracker?.consumeStepBatch()
+    const hasTranscript = conv.usageTracker?.hasTranscriptFile() === true
+    let batch = hasTranscript
+      ? conv.usageTracker?.consumeStepBatch({ allowPromptFallback: false })
+      : conv.usageTracker?.consumeStepBatch()
+    if (batch === undefined && hasTranscript) {
+      for (let attempt = 0; attempt < 5 && batch === undefined; attempt++) {
+        await delay(25)
+        batch = conv.usageTracker?.consumeStepBatch({ allowPromptFallback: false })
+      }
+      if (batch === undefined) {
+        batch = conv.usageTracker?.consumeStepBatch({ allowPromptFallback: true })
+      }
     }
     const cliWindow = conv.observedContextWindow ?? this.catalog.contextWindowFor(model)
     const declaredWindow = this.contextWindowFor(model, conv.accountId)

@@ -83,12 +83,16 @@ test('the China profile is the default and the two realms stay separate', () => 
 test('withSiteEnvironment forces file credentials and drops lazy-MCP flags', () => {
   const cn = withSiteEnvironment({ QODERCN_FORCE_FILE_STORAGE: 'false', QODERCN_MCP_LAZY: '1', QODER_MCP_LAZY: '1', KEEP: 'yes' }, 'cn')
   assert.equal(cn.QODERCN_FORCE_FILE_STORAGE, 'true')
+  assert.equal(cn.QODERCN_EXPOSE_TOKEN_USAGE, '1')
   assert.equal(cn.QODERCN_MCP_LAZY, undefined)
   assert.equal(cn.QODER_MCP_LAZY, undefined)
   assert.equal(cn.KEEP, 'yes')
   const intl = withSiteEnvironment({ QODER_FORCE_FILE_STORAGE: 'false', QODER_MCP_LAZY: '1' }, 'intl')
   assert.equal(intl.QODER_FORCE_FILE_STORAGE, 'true')
+  assert.equal(intl.QODER_EXPOSE_TOKEN_USAGE, '1')
   assert.equal(intl.QODER_MCP_LAZY, undefined)
+  const optedOut = withSiteEnvironment({ QODER_EXPOSE_TOKEN_USAGE: '0' }, 'intl')
+  assert.equal(optedOut.QODER_EXPOSE_TOKEN_USAGE, '0')
 })
 
 // ── config ────────────────────────────────────────────────────────────────

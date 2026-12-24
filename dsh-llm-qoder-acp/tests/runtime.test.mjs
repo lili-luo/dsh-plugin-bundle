@@ -284,12 +284,13 @@ test('single turn streams reasoning/text/usage with credits, a per-session works
   assert.equal(init.env.hasSak, false)
 
   // Exact step usage comes from the prompt result and lands before finish.
+  // Qoder reports inclusive inputTokens (1200 = 268 uncached + 900 read + 32 write).
   const usage = usagesOf(chunks)[0]
-  assert.deepEqual(usage, { inputTokens: 1200, outputTokens: 120, cacheReadTokens: 900, cacheWriteTokens: 32, totalTokens: 2252 })
+  assert.deepEqual(usage, { inputTokens: 268, outputTokens: 120, cacheReadTokens: 900, cacheWriteTokens: 32, totalTokens: 1320 })
   assert.ok(chunks.findIndex(chunk => chunk.type === 'usage') < chunks.length - 1, 'usage is yielded before the terminal finish')
   const session = runtime.usage('S1')
   assert.equal(session.model, MODEL)
-  assert.equal(session.contextTokens, 1200 + 900 + 32)
+  assert.equal(session.contextTokens, 1200)
   assert.equal(session.contextWindow, 200_000)
   assert.equal(session.totalCredits, 0.5)
   assert.equal(session.queueSuspected, false)

@@ -1775,11 +1775,12 @@ window.__ModuleLoader__.load({
       return group.name || t('Credits', '积分')
     }
     const cacheHitLabel = (entry) => {
-      if (!entry || !Number.isFinite(entry.cacheReadTokens) || entry.cacheReadTokens <= 0) return null
+      if (!entry || !Number.isFinite(entry.cacheReadTokens) || entry.cacheReadTokens < 0) return null
       const denom = (Number.isFinite(entry.inputTokens) ? entry.inputTokens : 0)
         + entry.cacheReadTokens
         + (Number.isFinite(entry.cacheWriteTokens) ? entry.cacheWriteTokens : 0)
-      const hitPct = denom > 0 ? ` (${Math.round((entry.cacheReadTokens / denom) * 100)}%)` : ''
+      if (denom <= 0) return null
+      const hitPct = ` (${Math.round((entry.cacheReadTokens / denom) * 100)}%)`
       return `${tokens(entry.cacheReadTokens)}${hitPct}`
     }
 

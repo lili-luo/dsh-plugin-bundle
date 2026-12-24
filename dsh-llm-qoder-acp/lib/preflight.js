@@ -375,8 +375,12 @@ export function childEnvironment(site, extraEnv = {}, base = process.env, platfo
     for (const [key, value] of Object.entries(extraEnv)) {
         override[key] = value;
     }
-    // Non-negotiable invariants after overlays: file storage on, lazy MCP off.
+    // Non-negotiable invariants after overlays: file storage on, lazy MCP off,
+    // and token-usage telemetry enabled by default (honoring explicit overrides).
     override[profile.forceFileStorageEnv] = 'true';
+    if (override[profile.exposeTokenUsageEnv] === undefined) {
+        override[profile.exposeTokenUsageEnv] = '1';
+    }
     override.QODER_MCP_LAZY = undefined;
     override.QODERCN_MCP_LAZY = undefined;
     return ensureLoopbackNoProxy(override);

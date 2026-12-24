@@ -9,11 +9,14 @@
  *   - `model_usage`: `[{ model, token_count: {...} }]`
  *   - `total_credits` (merged by the ACP prompt wrapper via `readSessionQuota`)
  *
- * Both `inputTokens` and `input_tokens` originate from Anthropic-style
- * `usage.input_tokens` in Qoder's runtime — they are already uncached input
- * tokens, disjoint from `cache_read_input_tokens` and
- * `cache_creation_input_tokens` (unlike OpenAI `prompt_tokens`, which is
- * inclusive and from which cache hits/writes must be subtracted).
+ * Both `inputTokens` and `input_tokens` in Qoder CLI 1.2.4 originate from
+ * Qoder's unified `inputTokens` normalizer (`Osc`/`Csi`/`Aac`/`dac`/`jCr` →
+ * `h3`/`W0n`), which always reports **inclusive** total prompt tokens
+ * (`uncached + cacheRead + cacheWrite`, matching `context_usage_ratio =
+ * input_tokens / contextWindow`). Cache read/write counts are therefore
+ * subtracted to obtain DSH's mutually exclusive `inputTokens` bucket.
+ * Qoder CLI 1.2.4 zeroes all token buckets unless `QODER*_EXPOSE_TOKEN_USAGE=1`
+ * is present in the child environment.
  *
  * Qoder also persists Anthropic-shaped assistant records synchronously to
  * `<qoderConfigDir>/projects/<slug>/<sessionId>.jsonl` where `message.id` is the
@@ -48,6 +51,8 @@ export interface StepUsageSample {
   cacheWriteTokens: number
   /** Reasoning / thinking tokens inside `outputTokens`. */
   reasoningTokens: number
+  /** Whether the upstream payload explicitly reported prompt-cache telemetry (including 0). */
+  cacheReported?: boolean
   /** Session cumulative credits observed (`_meta.quota.total_credits`) when present. */
   totalCredits?: number
   /** Context occupancy ratio in (0, 1] reported by Qoder 1.2.4 (`context_usage_ratio`). */
@@ -103,6 +108,17 @@ function sumTokenDetails(details: unknown, keys: readonly string[]): number {
     }
   }
   return sum
+}
+
+function hasTokenDetailField(details: unknown, keys: readonly string[]): boolean {
+  const list = Array.isArray(details) ? details : [details]
+  for (const entry of list) {
+    if (!isRecord(entry)) continue
+    for (const key of keys) {
+      if (finiteNonNegative(entry[key]) !== undefined) return true
+    }
+  }
+  return false
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -262,6 +278,23 @@ export function extractUsageSample(
   )
   if (grossInput === undefined && rawOutput === undefined) return undefined
 
+  const cacheReadFieldPresent = firstNonNegative(
+    raw.cache_read_input_tokens,
+    raw.cacheReadInputTokens,
+    raw.cachedReadTokens,
+    norm.cache_read_input_tokens,
+    norm.cacheReadInputTokens,
+    norm.cachedReadTokens,
+    promptDetails?.cached_tokens,
+    raw.prompt_cache_hit_tokens,
+    raw.cached_tokens,
+  ) !== undefined
+    || hasTokenDetailField(raw.inputTokensDetails, ['cached_tokens', 'cachedTokens', 'cache_read_tokens'])
+    || hasTokenDetailField(norm.inputTokensDetails, ['cached_tokens', 'cachedTokens', 'cache_read_tokens'])
+
+  const cacheReported = cacheReadFieldPresent || cacheRead > 0 || cacheWrite > 0
+  const cacheTotal = cacheRead + cacheWrite
+
   const inclusiveInput = 'prompt_tokens' in raw
     || 'prompt_tokens' in norm
     || 'promptTokens' in raw
@@ -271,10 +304,11 @@ export function extractUsageSample(
     || 'prompt_cache_miss_tokens' in raw
     || 'inputTokensDetails' in raw
     || 'inputTokensDetails' in norm
+    || (grossInput !== undefined && grossInput >= cacheTotal)
 
   const inputTokens = Math.max(
     0,
-    Math.round((grossInput ?? 0) - (inclusiveInput ? cacheRead + cacheWrite : 0)),
+    Math.round((grossInput ?? 0) - (inclusiveInput ? cacheTotal : 0)),
   )
   const outputTokens = Math.max(0, Math.round(rawOutput ?? 0))
 
@@ -311,6 +345,7 @@ export function extractUsageSample(
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
     reasoningTokens,
+    ...cacheReported ? { cacheReported: true } : {},
     ...totalCredits !== undefined ? { totalCredits } : {},
     ...contextUsageRatio !== undefined ? { contextUsageRatio } : {},
   }
@@ -356,14 +391,20 @@ export function extractUsageFromPromptResult(result: AcpPromptResult): StepUsage
   let modelSumRead = 0
   let modelSumWrite = 0
   let modelUsageHasTokens = false
+  let modelUsageHasCacheRead = false
+  let modelUsageHasCacheWrite = false
   let responseModelId: string | undefined
   for (const { model: rawModel, tc } of modelEntries) {
     const model = nonEmptyString(rawModel)
     if (model !== undefined) responseModelId = model
     const input = finiteNonNegative(tc.input_tokens) ?? finiteNonNegative(tc.inputTokens) ?? 0
     const output = finiteNonNegative(tc.output_tokens) ?? finiteNonNegative(tc.outputTokens) ?? 0
-    const read = finiteNonNegative(tc.cache_read_input_tokens) ?? finiteNonNegative(tc.cache_read_tokens) ?? 0
-    const write = finiteNonNegative(tc.cache_creation_input_tokens) ?? finiteNonNegative(tc.cache_write_tokens) ?? 0
+    const readVal = finiteNonNegative(tc.cache_read_input_tokens) ?? finiteNonNegative(tc.cache_read_tokens)
+    const writeVal = finiteNonNegative(tc.cache_creation_input_tokens) ?? finiteNonNegative(tc.cache_write_tokens)
+    if (readVal !== undefined) modelUsageHasCacheRead = true
+    if (writeVal !== undefined) modelUsageHasCacheWrite = true
+    const read = readVal ?? 0
+    const write = writeVal ?? 0
     if (input > 0 || output > 0 || read > 0 || write > 0) modelUsageHasTokens = true
     modelSumInput += input
     modelSumOutput += output
@@ -392,16 +433,16 @@ export function extractUsageFromPromptResult(result: AcpPromptResult): StepUsage
       tokenCount?.cache_read_input_tokens,
       tokenCount?.cache_read_tokens,
       usage?.cache_read_input_tokens,
-      modelUsageHasTokens ? modelSumRead : undefined,
-    ) ?? 0,
+      modelUsageHasCacheRead ? modelSumRead : undefined,
+    ),
     cachedWriteTokens: firstNonNegative(
       usage?.cachedWriteTokens,
       usage?.cacheWriteTokens,
       tokenCount?.cache_creation_input_tokens,
       tokenCount?.cache_write_tokens,
       usage?.cache_creation_input_tokens,
-      modelUsageHasTokens ? modelSumWrite : undefined,
-    ) ?? 0,
+      modelUsageHasCacheWrite ? modelSumWrite : undefined,
+    ),
     context_usage_ratio: finiteUnitRatio(usage?.context_usage_ratio)
       ?? finiteUnitRatio(usage?.contextUsageRatio)
       ?? finiteUnitRatio(quota?.context_usage_ratio)
@@ -442,10 +483,11 @@ export function toTokenUsage(batch: StepUsageBatch): TokenUsage {
   const reasoningTokens = sample.reasoningTokens > 0
     ? Math.min(outputTokens, Math.round(sample.reasoningTokens / scale))
     : 0
+  const reportCacheRead = sample.cacheReported === true || cacheReadTokens > 0
   return {
     inputTokens,
     outputTokens,
-    ...cacheReadTokens > 0 ? { cacheReadTokens } : {},
+    ...reportCacheRead ? { cacheReadTokens } : {},
     ...cacheWriteTokens > 0 ? { cacheWriteTokens } : {},
     ...reasoningTokens > 0 ? { reasoningTokens } : {},
     totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
@@ -535,6 +577,25 @@ export class TranscriptUsageTracker {
   private hasStepCredits = false
   private lastContextUsageRatio: number | undefined
   private lastResponseModelId: string | undefined
+  private turnConsumed = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    samples: 0,
+  }
+
+  private resetTurnConsumed(): void {
+    this.turnConsumed = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      samples: 0,
+    }
+  }
 
   /** @param transcriptPath - path to `<acpSessionId>.jsonl` (optional when only prompt results are used). */
   constructor(transcriptPath = '') {
@@ -623,9 +684,13 @@ export class TranscriptUsageTracker {
 
   /**
    * Consume all new model-step usage samples committed since the previous step.
+   * @param options - pass `{ allowPromptFallback: false }` to poll only per-call
+   *   transcript/wire telemetry without prematurely draining the whole-turn
+   *   `session/prompt` summary.
    * @returns aggregated step batch, or undefined when no new samples exist.
    */
-  consumeStepBatch(): StepUsageBatch | undefined {
+  consumeStepBatch(options?: { allowPromptFallback?: boolean }): StepUsageBatch | undefined {
+    const allowPromptFallback = options?.allowPromptFallback !== false
     const transcriptSamples: StepUsageSample[] = []
     this.readNewTranscriptSamples(transcriptSamples)
 
@@ -643,10 +708,49 @@ export class TranscriptUsageTracker {
     if (transcriptSamples.length > 0 || wireSamples.length > 0) {
       // Per-call samples already account for the model calls of this step; drop
       // whole-turn prompt summaries queued so far so they are not double-counted.
+      const turnEnded = this.promptQueue.length > 0
       this.promptQueue = []
       collected = [...transcriptSamples, ...wireSamples]
+      if (turnEnded) {
+        this.resetTurnConsumed()
+      } else {
+        for (const sample of collected) {
+          this.turnConsumed.inputTokens += sample.inputTokens
+          this.turnConsumed.outputTokens += sample.outputTokens
+          this.turnConsumed.cacheReadTokens += sample.cacheReadTokens
+          this.turnConsumed.cacheWriteTokens += sample.cacheWriteTokens
+          this.turnConsumed.reasoningTokens += sample.reasoningTokens
+          this.turnConsumed.samples += 1
+        }
+      }
+    } else if (allowPromptFallback) {
+      const summaries = this.promptQueue.splice(0)
+      if (summaries.length === 0) return undefined
+      if (this.turnConsumed.samples > 0) {
+        const last = summaries[summaries.length - 1] as StepUsageSample
+        const deltaInput = Math.max(0, last.inputTokens - this.turnConsumed.inputTokens)
+        const deltaOutput = Math.max(0, last.outputTokens - this.turnConsumed.outputTokens)
+        const deltaRead = Math.max(0, last.cacheReadTokens - this.turnConsumed.cacheReadTokens)
+        const deltaWrite = Math.max(0, last.cacheWriteTokens - this.turnConsumed.cacheWriteTokens)
+        const deltaReasoning = Math.max(0, last.reasoningTokens - this.turnConsumed.reasoningTokens)
+        this.resetTurnConsumed()
+        if (deltaInput === 0 && deltaOutput === 0 && deltaRead === 0 && deltaWrite === 0) {
+          return undefined
+        }
+        collected = [{
+          ...last,
+          inputTokens: deltaInput,
+          outputTokens: deltaOutput,
+          cacheReadTokens: deltaRead,
+          cacheWriteTokens: deltaWrite,
+          reasoningTokens: deltaReasoning,
+        }]
+      } else {
+        this.resetTurnConsumed()
+        collected = summaries
+      }
     } else {
-      collected = this.promptQueue.splice(0)
+      return undefined
     }
 
     if (collected.length === 0) return undefined
@@ -656,18 +760,24 @@ export class TranscriptUsageTracker {
     let cacheReadTokens = 0
     let cacheWriteTokens = 0
     let reasoningTokens = 0
+    let allCacheReported = true
     let messageId: string | undefined
     let responseModelId: string | undefined
     let totalCredits = this.lastCredits
+    let contextUsageRatio: number | undefined
     for (const sample of collected) {
       inputTokens += sample.inputTokens
       outputTokens += sample.outputTokens
       cacheReadTokens += sample.cacheReadTokens
       cacheWriteTokens += sample.cacheWriteTokens
       reasoningTokens += sample.reasoningTokens
+      if (sample.cacheReported !== true && sample.cacheReadTokens === 0 && sample.cacheWriteTokens === 0) {
+        allCacheReported = false
+      }
       if (sample.messageId !== undefined) messageId = sample.messageId
       if (sample.responseModelId !== undefined) responseModelId = sample.responseModelId
       if (sample.totalCredits !== undefined) totalCredits = sample.totalCredits
+      if (sample.contextUsageRatio !== undefined) contextUsageRatio = sample.contextUsageRatio
     }
     if (totalCredits !== undefined) this.lastCredits = totalCredits
 
@@ -681,7 +791,9 @@ export class TranscriptUsageTracker {
         cacheReadTokens,
         cacheWriteTokens,
         reasoningTokens,
+        ...allCacheReported ? { cacheReported: true } : {},
         ...totalCredits !== undefined ? { totalCredits } : {},
+        ...contextUsageRatio !== undefined ? { contextUsageRatio } : {},
       },
     }
   }

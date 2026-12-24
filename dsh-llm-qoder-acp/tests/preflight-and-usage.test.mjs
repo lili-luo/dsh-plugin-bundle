@@ -236,17 +236,21 @@ test('childEnvironment tombstones ambient credentials and forces site invariants
   assert.equal(env.QODERCN_CONFIG_DIR, '/tmp/account-1')
   assert.equal(env.QODERCN_SERVICE_ACCOUNT_KEY, 'explicit-sak')
   assert.equal(env.QODERCN_FORCE_FILE_STORAGE, 'true')
+  assert.equal(env.QODERCN_EXPOSE_TOKEN_USAGE, '1')
   assert.equal(env.QODERCN_MCP_LAZY, undefined)
   assert.equal(env.QODER_MCP_LAZY, undefined)
   assert.ok(env.NO_PROXY.split(',').includes('127.0.0.1'))
   assert.ok(env.NO_PROXY.split(',').includes('internal.local'))
   assert.equal(env.no_proxy, env.NO_PROXY)
 
-  // Explicit extraEnv may intentionally provide PAT/SAK and proxy overrides.
+  // Explicit extraEnv may intentionally provide PAT/SAK, proxy, or telemetry overrides.
   const withPat = childEnvironment('intl', { QODER_PERSONAL_ACCESS_TOKEN: 'pat', HTTPS_PROXY: 'http://127.0.0.1:7890' }, { PATH: '/usr/bin' }, 'darwin')
   assert.equal(withPat.QODER_PERSONAL_ACCESS_TOKEN, 'pat')
   assert.equal(withPat.HTTPS_PROXY, 'http://127.0.0.1:7890')
   assert.equal(withPat.QODER_FORCE_FILE_STORAGE, 'true')
+  assert.equal(withPat.QODER_EXPOSE_TOKEN_USAGE, '1')
+  const optOut = childEnvironment('intl', { QODER_EXPOSE_TOKEN_USAGE: '0' }, { PATH: '/usr/bin' }, 'darwin')
+  assert.equal(optOut.QODER_EXPOSE_TOKEN_USAGE, '0')
 
   // Windows keeps allowlisted keys case-insensitively.
   const win = childEnvironment('cn', {}, { Path: 'C:\\bin', SECRET_THING: 'x', USERPROFILE: 'C:\\Users\\x' }, 'win32')
@@ -423,13 +427,16 @@ test('removeWorkspaceTranscriptDirs cleans both logical and symlink-resolved pro
 // ── usage ─────────────────────────────────────────────────────────────────
 
 test('extractUsageFromPromptResult reads the captured prompt result and quota shapes', () => {
+  // Qoder 1.2.4 reports inclusive inputTokens (uncached + cacheRead + cacheWrite):
+  // 1820 gross = 732 uncached + 1024 cacheRead + 64 cacheWrite.
   const sample = extractUsageFromPromptResult(fixture.promptResultWithQuota)
   assert.ok(sample !== undefined)
-  assert.equal(sample.inputTokens, 1820)
+  assert.equal(sample.inputTokens, 732)
   assert.equal(sample.outputTokens, 240)
   assert.equal(sample.cacheReadTokens, 1024)
   assert.equal(sample.cacheWriteTokens, 64)
   assert.equal(sample.reasoningTokens, 0)
+  assert.equal(sample.cacheReported, true)
   assert.equal(sample.totalCredits, 12.5)
 
   const quotaOnly = extractUsageFromPromptResult({
@@ -442,28 +449,55 @@ test('extractUsageFromPromptResult reads the captured prompt result and quota sh
       },
     },
   })
-  assert.equal(quotaOnly.inputTokens, 100)
+  assert.equal(quotaOnly.inputTokens, 60)
   assert.equal(quotaOnly.outputTokens, 20)
   assert.equal(quotaOnly.cacheReadTokens, 30)
   assert.equal(quotaOnly.cacheWriteTokens, 10)
+  assert.equal(quotaOnly.cacheReported, true)
   assert.equal(quotaOnly.responseModelId, 'kmodel_latest')
   assert.equal(quotaOnly.totalCredits, 3.5)
+
+  // Real Qoder 1.2.4 live capture under QODER_EXPOSE_TOKEN_USAGE=1:
+  // Turn 1: 3745 total prompt (3301 cached -> 444 uncached, 88% hit).
+  // Turn 2: 3828 total prompt (3739 cached -> 89 uncached, 98% hit).
+  const liveTurn1 = extractUsageFromPromptResult({
+    stopReason: 'end_turn',
+    usage: { inputTokens: 3745, outputTokens: 67, totalTokens: 3812, cachedReadTokens: 3301, cachedWriteTokens: 0 },
+  })
+  assert.equal(liveTurn1.inputTokens, 444)
+  assert.equal(liveTurn1.cacheReadTokens, 3301)
+  assert.equal(promptContextTokens(toTokenUsage({ calls: 1, sample: liveTurn1 })), 3745)
+  const liveTurn2 = extractUsageFromPromptResult({
+    stopReason: 'end_turn',
+    usage: { inputTokens: 3828, outputTokens: 4, totalTokens: 3832, cachedReadTokens: 3739, cachedWriteTokens: 0 },
+  })
+  assert.equal(liveTurn2.inputTokens, 89)
+  assert.equal(liveTurn2.cacheReadTokens, 3739)
+  assert.equal(promptContextTokens(toTokenUsage({ calls: 1, sample: liveTurn2 })), 3828)
 
   assert.equal(extractUsageFromPromptResult({ stopReason: 'end_turn' }), undefined)
   assert.equal(extractUsageFromPromptResult({ stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 } }), undefined)
 })
 
-test('toTokenUsage scales multi-call batches per call and promptContextTokens sums prompt buckets', () => {
+test('toTokenUsage scales multi-call batches per call and preserves explicit zero cacheReadTokens', () => {
   const usage = toTokenUsage({
     calls: 1,
-    sample: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 10, reasoningTokens: 5 },
+    sample: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 10, reasoningTokens: 5, cacheReported: true },
   })
   assert.deepEqual(usage, { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 10, reasoningTokens: 5, totalTokens: 160 })
   const scaled = toTokenUsage({
     calls: 2,
-    sample: { inputTokens: 200, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 20, reasoningTokens: 10 },
+    sample: { inputTokens: 200, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 20, reasoningTokens: 10, cacheReported: true },
   })
   assert.deepEqual(scaled, { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 10, reasoningTokens: 5, totalTokens: 160 })
+  // Explicit zero cache read (cold first step) must remain `cacheReadTokens: 0`
+  // so DSH token-meter does not mark the session as cache-unknown.
+  const cold = toTokenUsage({ calls: 1, sample: { inputTokens: 5000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, cacheReported: true } })
+  assert.equal('cacheReadTokens' in cold, true)
+  assert.equal(cold.cacheReadTokens, 0)
+  assert.equal('cacheWriteTokens' in cold, false)
+  assert.equal(promptContextTokens(cold), 5000)
+  // Unreported cache omits cacheReadTokens.
   const bare = toTokenUsage({ calls: 0, sample: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 } })
   assert.equal('reasoningTokens' in bare, false)
   assert.equal('cacheReadTokens' in bare, false)
@@ -514,7 +548,7 @@ test('TranscriptUsageTracker falls back to prompt summaries and prefers wire/tra
   assert.equal(summary.latestCredits(), 12.5)
   const batch = summary.consumeStepBatch()
   assert.equal(batch.calls, 1)
-  assert.equal(batch.sample.inputTokens, 1820)
+  assert.equal(batch.sample.inputTokens, 732)
   assert.equal(batch.sample.outputTokens, 240)
   assert.equal(batch.sample.cacheReadTokens, 1024)
   assert.equal(batch.sample.cacheWriteTokens, 64)
@@ -586,10 +620,11 @@ test('TranscriptUsageTracker reads JSONL incrementally and deduplicates message 
     assert.equal(first.calls, 1)
     assert.equal(first.sample.messageId, 'msg_1')
     assert.equal(first.sample.responseModelId, 'kmodel_latest')
-    assert.equal(first.sample.inputTokens, 100)
+    assert.equal(first.sample.inputTokens, 60)
     assert.equal(first.sample.outputTokens, 20)
     assert.equal(first.sample.cacheReadTokens, 30)
     assert.equal(first.sample.cacheWriteTokens, 10)
+    assert.equal(first.sample.cacheReported, true)
     assert.equal(first.sample.reasoningTokens, 0)
     assert.equal(first.sample.totalCredits, 1.5)
     assert.equal(tracker.latestCredits(), 1.5)
@@ -606,6 +641,8 @@ test('TranscriptUsageTracker reads JSONL incrementally and deduplicates message 
     assert.equal(second.sample.inputTokens, 50)
     assert.equal(second.sample.outputTokens, 5)
     assert.equal(second.sample.cacheReadTokens, 0)
+    assert.equal(second.sample.cacheReported, true)
+    assert.equal(toTokenUsage(second).cacheReadTokens, 0)
     assert.equal(tracker.latestCredits(), 4)
 
     // Duplicate message ids in the transcript and on the wire are counted once.
@@ -624,11 +661,31 @@ test('TranscriptUsageTracker reads JSONL incrementally and deduplicates message 
     const third = tracker.consumeStepBatch()
     assert.equal(third.calls, 1)
     assert.equal(third.sample.messageId, 'msg_3')
-    assert.equal(third.sample.inputTokens, 7)
+    assert.equal(third.sample.inputTokens, 5)
     assert.equal(third.sample.outputTokens, 3)
     assert.equal(third.sample.cacheReadTokens, 1)
     assert.equal(third.sample.cacheWriteTokens, 1)
     assert.equal(tracker.latestCredits(), 0)
+
+    // Multi-step prompt-result fallback subtracts already-consumed transcript
+    // steps so whole-turn summaries never double-count prior tool calls.
+    const multi = new TranscriptUsageTracker(transcript)
+    truncateSync(transcript, 0)
+    appendFileSync(transcript, `${line('step_1', 1000, 50, 800, 0, 1)}\n`)
+    const s1 = multi.consumeStepBatch({ allowPromptFallback: false })
+    assert.equal(s1.sample.inputTokens, 200)
+    assert.equal(s1.sample.cacheReadTokens, 800)
+    multi.pushPromptResult({
+      stopReason: 'end_turn',
+      usage: { inputTokens: 2500, outputTokens: 120, totalTokens: 2620, cachedReadTokens: 2100, cachedWriteTokens: 0 },
+    })
+    // Polling with allowPromptFallback=false waits without draining promptQueue.
+    assert.equal(multi.consumeStepBatch({ allowPromptFallback: false }), undefined)
+    // Fallback returns only step 2's delta (uncached: 400-200=200, cacheRead: 2100-800=1300, output: 120-50=70).
+    const s2 = multi.consumeStepBatch({ allowPromptFallback: true })
+    assert.equal(s2.sample.inputTokens, 200)
+    assert.equal(s2.sample.cacheReadTokens, 1300)
+    assert.equal(s2.sample.outputTokens, 70)
   })
 })
 
