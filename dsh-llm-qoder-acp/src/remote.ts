@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { InvocationDescriptor, TypertCodec } from '@deepseek-ai/dsh-typert-protocol'
 import { asEffort, asMcpTransport, type SystemProfile } from './config.ts'
+import { normalizeCheckinConfig, type CheckinConfig, type CheckinCredential, type QoderCheckinService } from './checkin.ts'
 import { buildLayouts, type PoolAccountProfile } from './acp-account-pool.ts'
 import type { QoderCreditsSnapshot } from './credits.ts'
 import type { BrowserLoginPoll, BrowserLoginStart, CreditsQuery, LiveOverrides, QoderRuntime, RuntimeStatus, SessionUsage } from './runtime.ts'
@@ -39,6 +40,20 @@ export interface UsageResponse {
 export interface AccountRequest {
   accountId: string
 }
+
+/** Request of `checkin`: one account, or every enabled account when omitted. */
+export interface CheckinRequest {
+  accountId?: string
+}
+
+/** Request of `checkinCredential`: store or clear one account's private browser credential. */
+export interface CheckinCredentialRequest {
+  accountId: string
+  credential: CheckinCredential | null
+}
+
+type QoderCheckinStatus = ReturnType<QoderCheckinService['status']>
+type QoderCheckinRun = Awaited<ReturnType<QoderCheckinService['run']>>
 
 /** Optional request of `credits` (`accountId` or `sessionId`, plus `force` cache bypass). */
 export type CreditsRequest = CreditsQuery
@@ -75,6 +90,101 @@ function parseAccountRequest(value: unknown): AccountRequest {
   const accountId = (value as Record<string, unknown>).accountId
   if (typeof accountId !== 'string' || accountId.length === 0) throw new TypeError('Invalid qoder account request.accountId')
   return { accountId }
+}
+
+const CHECKIN_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
+const MAX_CHECKIN_TOKEN_LENGTH = 8192
+const MAX_CHECKIN_HEADER_VALUE_LENGTH = 2048
+const MAX_CHECKIN_HEADERS = 64
+const CHECKIN_HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{1,64}$/
+const CHECKIN_CONTROL_PATTERN = /[\x00-\x1f\x7f]/
+
+function parseCheckinRequest(value: unknown): CheckinRequest {
+  if (value === undefined || value === null) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid qoder check-in request')
+  const accountId = (value as Record<string, unknown>).accountId
+  if (accountId === undefined || accountId === '') return {}
+  if (typeof accountId !== 'string' || accountId.length > 200) throw new TypeError('Invalid qoder check-in request.accountId')
+  return { accountId }
+}
+
+function parseCheckinConfigureRequest(value: unknown): CheckinConfig {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid qoder check-in settings')
+  }
+  const record = value as Record<string, unknown>
+  if (record.enabled !== undefined && typeof record.enabled !== 'boolean') {
+    throw new TypeError('Invalid qoder check-in settings.enabled')
+  }
+  if (record.time !== undefined && (typeof record.time !== 'string' || !CHECKIN_TIME_PATTERN.test(record.time))) {
+    throw new TypeError('Invalid qoder check-in settings.time (HH:MM)')
+  }
+  try {
+    return normalizeCheckinConfig(record)
+  } catch (error) {
+    throw new TypeError(`Invalid qoder check-in settings: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function parseCheckinCredential(value: unknown): CheckinCredential | null {
+  if (value === null) return null
+  if (value === undefined || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid qoder check-in credential')
+  }
+  const record = value as Record<string, unknown>
+  const headers: Record<string, string> = {}
+  if (record.headers !== undefined) {
+    if (record.headers === null || typeof record.headers !== 'object' || Array.isArray(record.headers)) {
+      throw new TypeError('Invalid qoder check-in credential.headers')
+    }
+    const entries = Object.entries(record.headers as Record<string, unknown>)
+    if (entries.length > MAX_CHECKIN_HEADERS) throw new TypeError('Invalid qoder check-in credential.headers')
+    for (const [name, entry] of entries) {
+      if (!CHECKIN_HEADER_NAME_PATTERN.test(name)) {
+        throw new TypeError('Invalid qoder check-in credential.headers')
+      }
+      if (typeof entry !== 'string' || entry.length > MAX_CHECKIN_HEADER_VALUE_LENGTH || CHECKIN_CONTROL_PATTERN.test(entry)) {
+        throw new TypeError(`Invalid qoder check-in credential.headers.${name}`)
+      }
+      headers[name] = entry
+    }
+  }
+  const credential: CheckinCredential = { headers }
+  if (record.accessToken !== undefined) {
+    if (!validCheckinToken(record.accessToken)) {
+      throw new TypeError('Invalid qoder check-in credential.accessToken')
+    }
+    credential.accessToken = record.accessToken as string
+  }
+  if (record.personalToken !== undefined) {
+    if (!validCheckinToken(record.personalToken)) {
+      throw new TypeError('Invalid qoder check-in credential.personalToken')
+    }
+    credential.personalToken = record.personalToken as string
+  }
+  return credential
+}
+
+function validCheckinToken(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return trimmed.length > 0
+    && trimmed.length <= MAX_CHECKIN_TOKEN_LENGTH
+    && !/[\x00-\x20\x7f]/.test(trimmed)
+}
+
+function parseCheckinCredentialRequest(value: unknown): CheckinCredentialRequest {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid qoder check-in credential request')
+  }
+  const record = value as Record<string, unknown>
+  if (typeof record.accountId !== 'string' || record.accountId.length === 0 || record.accountId.length > 200) {
+    throw new TypeError('Invalid qoder check-in credential request.accountId')
+  }
+  if (!Object.prototype.hasOwnProperty.call(record, 'credential')) {
+    throw new TypeError('Invalid qoder check-in credential request.credential')
+  }
+  return { accountId: record.accountId, credential: parseCheckinCredential(record.credential) }
 }
 
 function parseVisibleModels(value: unknown, label: string): string[] {
@@ -205,6 +315,11 @@ const accountRequestCodec = codec(`${PACKAGE_NAME}#AccountRequest`, parseAccount
 const creditsRequestCodec = codec(`${PACKAGE_NAME}#CreditsRequest`, parseCreditsRequest)
 const creditsCodec = codec(`${PACKAGE_NAME}#Credits`, parseObject('qoder credits'))
 const browserLoginCodec = codec(`${PACKAGE_NAME}#BrowserLogin`, parseObject('qoder browser login'))
+const checkinRequestCodec = codec(`${PACKAGE_NAME}#CheckinRequest`, parseCheckinRequest)
+const checkinConfigureCodec = codec(`${PACKAGE_NAME}#CheckinConfigureRequest`, parseCheckinConfigureRequest)
+const checkinCredentialRequestCodec = codec(`${PACKAGE_NAME}#CheckinCredentialRequest`, parseCheckinCredentialRequest)
+const checkinStatusCodec = codec(`${PACKAGE_NAME}#CheckinStatus`, parseObject('qoder check-in status'))
+const checkinRunCodec = codec(`${PACKAGE_NAME}#CheckinRun`, parseObject('qoder check-in run'))
 
 /** Invocation descriptors registered with the Host Gateway (must match `client.js`). */
 export const INVOCATIONS: InvocationDescriptor[] = [
@@ -298,6 +413,42 @@ export const INVOCATIONS: InvocationDescriptor[] = [
     parameters: [{ name: 'request', wire: 'request', source: 'json', codec: accountRequestCodec }],
     result: statusCodec,
   },
+  {
+    id: `${PACKAGE_NAME}#${SERVICE_NAME}/checkinStatus`,
+    service: SERVICE_NAME,
+    namespace: SERVICE_NAME,
+    method: 'checkinStatus',
+    invocation: { kind: 'direct' },
+    parameters: [],
+    result: checkinStatusCodec,
+  },
+  {
+    id: `${PACKAGE_NAME}#${SERVICE_NAME}/checkin`,
+    service: SERVICE_NAME,
+    namespace: SERVICE_NAME,
+    method: 'checkin',
+    invocation: { kind: 'direct' },
+    parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: checkinRequestCodec }],
+    result: checkinRunCodec,
+  },
+  {
+    id: `${PACKAGE_NAME}#${SERVICE_NAME}/configureCheckin`,
+    service: SERVICE_NAME,
+    namespace: SERVICE_NAME,
+    method: 'configureCheckin',
+    invocation: { kind: 'direct' },
+    parameters: [{ name: 'request', wire: 'request', source: 'json', codec: checkinConfigureCodec }],
+    result: checkinStatusCodec,
+  },
+  {
+    id: `${PACKAGE_NAME}#${SERVICE_NAME}/checkinCredential`,
+    service: SERVICE_NAME,
+    namespace: SERVICE_NAME,
+    method: 'checkinCredential',
+    invocation: { kind: 'direct' },
+    parameters: [{ name: 'request', wire: 'request', source: 'json', codec: checkinCredentialRequestCodec }],
+    result: checkinStatusCodec,
+  },
 ]
 
 /**
@@ -352,6 +503,11 @@ export function normalizePoolAccountsForPersistence(
   }))
 }
 
+function requireCheckin(service: QoderCheckinService | undefined): QoderCheckinService {
+  if (service === undefined) throw new Error('qoder-acp: check-in is unsupported without a check-in service')
+  return service
+}
+
 /** Remote facade over the Qoder runtime. */
 export class QoderRemote extends TypertRemoteService {
   /**
@@ -364,6 +520,9 @@ export class QoderRemote extends TypertRemoteService {
       runtime: QoderRuntime
       settingsNs: string
       serviceName?: string
+      checkin?: QoderCheckinService
+      checkinConfig?: () => CheckinConfig
+      setCheckinConfig?: (next: CheckinConfig) => void
     },
   ) {
     super(ctx, options.serviceName ?? SERVICE_NAME)
@@ -441,6 +600,62 @@ export class QoderRemote extends TypertRemoteService {
       await settings.update(this.options.settingsNs, { ...stored })
     }
     return this.options.runtime.configure(stored)
+  }
+
+  /** Daily check-in state of every pool account; never includes tokens or device headers. */
+  checkinStatus(): QoderCheckinStatus {
+    return requireCheckin(this.options.checkin).status()
+  }
+
+  /**
+   * Run the daily check-in now for one account or every configured account.
+   * Manual runs never change the automatic check-in toggle.
+   */
+  async checkin(request?: CheckinRequest): Promise<QoderCheckinRun> {
+    const parsed = parseCheckinRequest(request)
+    const checkin = requireCheckin(this.options.checkin)
+    return await checkin.run({
+      ...(parsed.accountId === undefined ? {} : { accountId: parsed.accountId }),
+      trigger: 'manual',
+    })
+  }
+
+  /**
+   * Persist the check-in schedule first and apply it to memory only after the
+   * profile write succeeds, so a refused or failed write leaves the live
+   * schedule unchanged.
+   */
+  async configureCheckin(request: CheckinConfig): Promise<QoderCheckinStatus> {
+    if (request === null || typeof request !== 'object' || Array.isArray(request)) {
+      throw new TypeError('Invalid qoder check-in settings')
+    }
+    const current = this.options.checkinConfig?.()
+    const next = parseCheckinConfigureRequest({
+      ...(current !== undefined ? { enabled: current.enabled, time: current.time } : {}),
+      ...(request as unknown as Record<string, unknown>),
+    })
+    const checkin = requireCheckin(this.options.checkin)
+    const apply = this.options.setCheckinConfig
+    if (typeof apply !== 'function') {
+      throw new Error('qoder-acp: check-in is unsupported without a check-in config store')
+    }
+    const settings = this.ctx.get('settings') as SettingsWriter | undefined
+    if (settings?.writable !== true || typeof settings.update !== 'function') {
+      throw new Error(`Settings "${this.options.settingsNs}" are not writable; configuration was not applied`)
+    }
+    await settings.update(this.options.settingsNs, { checkin: { enabled: next.enabled, time: next.time } })
+    apply(next)
+    return checkin.status()
+  }
+
+  /**
+   * Store or clear one account's private check-in credential (access token,
+   * personal token, or browser device headers). The reply is the redacted
+   * check-in status; stored secrets are never read back to the client.
+   */
+  checkinCredential(request: CheckinCredentialRequest): QoderCheckinStatus {
+    const parsed = parseCheckinCredentialRequest(request)
+    return requireCheckin(this.options.checkin).setCredential(parsed.accountId, parsed.credential)
   }
 }
 

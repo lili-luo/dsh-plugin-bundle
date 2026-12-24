@@ -8,7 +8,10 @@
 import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { PoolAccountProfile } from './acp-account-pool.ts'
+import type { CheckinConfig } from './checkin.ts'
 import { SITES, type QoderSite } from './site.ts'
+
+export type { CheckinConfig }
 
 /** Reasoning effort ids DSH exposes; Qoder raw values map onto them. */
 export const EFFORTS = ['low', 'medium', 'high', 'max'] as const
@@ -92,6 +95,11 @@ export interface Config {
    * rotation can cascade the limit onto healthy accounts.
    */
   rotateOnRateLimit: Volatile<boolean>
+  /**
+   * Daily Qoder credit check-in. Disabled by default: check-in uses an
+   * undocumented community API and only runs after explicit opt-in.
+   */
+  checkin: Volatile<CheckinConfig>
 }
 
 /** Configuration schema. */
@@ -136,6 +144,10 @@ export const Config: z<Config> = z.object({
     weight: z.number().step(1).min(1).max(100).default(1),
   }).default({}).volatile(),
   rotateOnRateLimit: z.boolean().default(false).volatile(),
+  checkin: z.object({
+    enabled: z.boolean().default(false),
+    time: z.string().pattern(/^([01]\d|2[0-3]):[0-5]\d$/).default('10:05'),
+  }).default({}).volatile(),
   // The published schemastery declarations type `.volatile()` fields as plain values.
 }) as unknown as z<Config>
 

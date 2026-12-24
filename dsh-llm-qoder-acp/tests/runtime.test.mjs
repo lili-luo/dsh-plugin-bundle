@@ -985,11 +985,11 @@ test('dispose is idempotent, reaps every child and temporary workspace, and repo
 
 // ── remote service facade ────────────────────────────────────────────────
 
-test('remote invocations expose ten methods per realm with strict request parsing', () => {
-  assert.equal(INVOCATIONS.length, 10)
-  assert.deepEqual(INVOCATIONS.map(entry => entry.method), ['status', 'usage', 'credits', 'warmup', 'configure', 'accounts', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin'])
+test('remote invocations expose fourteen methods per realm with strict request parsing', () => {
+  assert.equal(INVOCATIONS.length, 14)
+  assert.deepEqual(INVOCATIONS.map(entry => entry.method), ['status', 'usage', 'credits', 'warmup', 'configure', 'accounts', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin', 'checkinStatus', 'checkin', 'configureCheckin', 'checkinCredential'])
   const intl = invocationsFor('qoderIntlAcp')
-  assert.equal(intl.length, 10)
+  assert.equal(intl.length, 14)
   assert.ok(intl.every(entry => entry.id.startsWith('dsh-llm-qoder-acp#qoderIntlAcp/') && entry.service === 'qoderIntlAcp' && entry.namespace === 'qoderIntlAcp'))
   const usageCodec = INVOCATIONS.find(entry => entry.method === 'usage').parameters[0].codec.create()
   assert.deepEqual(usageCodec.parse({ sessionId: 'S1' }), { sessionId: 'S1' })

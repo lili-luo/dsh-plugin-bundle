@@ -52,6 +52,10 @@ export const Config = z.object({
         weight: z.number().step(1).min(1).max(100).default(1),
     }).default({}).volatile(),
     rotateOnRateLimit: z.boolean().default(false).volatile(),
+    checkin: z.object({
+        enabled: z.boolean().default(false),
+        time: z.string().pattern(/^([01]\d|2[0-3]):[0-5]\d$/).default('10:05'),
+    }).default({}).volatile(),
     // The published schemastery declarations type `.volatile()` fields as plain values.
 });
 /**

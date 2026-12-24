@@ -215,7 +215,17 @@ function makeSiteFixture(site) {
   }
 }
 
-function loadClientPlugin({ language = 'zh-CN', sites = ['cn', 'intl'], remote = {}, usage, credits } = {}) {
+function createNoticeStorage() {
+  const values = new Map()
+  return {
+    getItem: key => values.has(key) ? values.get(key) : null,
+    setItem: (key, value) => { values.set(key, String(value)) },
+    removeItem: key => { values.delete(key) },
+    read: key => values.get(key),
+  }
+}
+
+function loadClientPlugin({ language = 'zh-CN', sites = ['cn', 'intl'], remote = {}, usage, credits, noticeStorage = createNoticeStorage() } = {}) {
   const { React, mount } = createMiniReact()
   let loadedSpec = null
   const window = { __ModuleLoader__: { load(spec) { loadedSpec = spec } } }
@@ -227,6 +237,7 @@ function loadClientPlugin({ language = 'zh-CN', sites = ['cn', 'intl'], remote =
   const intervals = new Set()
   const sandbox = {
     window,
+    localStorage: noticeStorage,
     document: { addEventListener() {}, removeEventListener() {} },
     navigator: { language },
     Date: CustomDate,
@@ -283,11 +294,22 @@ function loadClientPlugin({ language = 'zh-CN', sites = ['cn', 'intl'], remote =
     setCurrent(next) { currentModel = next; for (const callback of [...subscribers]) callback() },
   }
 
-  const calls = { status: 0, warmup: 0, configure: [], usage: [], credits: [], refreshAccount: [], beginLogin: [], pollLogin: [], cancelLogin: [], accounts: 0 }
+  const calls = { status: 0, warmup: 0, configure: [], usage: [], credits: [], refreshAccount: [], beginLogin: [], pollLogin: [], cancelLogin: [], accounts: 0, checkinStatus: 0, checkin: [], configureCheckin: [], checkinCredential: [] }
   const services = {}
   for (const site of sites) {
     const status = makeSiteFixture(site)
+    const checkinState = { site, config: { enabled: false, time: '10:05' }, window: '2026-12-24', running: false,
+      accounts: [{ accountId: 'default', label: 'Example', enabled: true, hasCredential: false, hasDevice: false }] }
     const service = {
+      checkinStatus: async () => { calls.checkinStatus++; return checkinState },
+      configureCheckin: async request => { calls.configureCheckin.push(request); checkinState.config = request; return checkinState },
+      checkinCredential: async request => { calls.checkinCredential.push(request); checkinState.accounts[0].hasCredential = request.credential !== null; return checkinState },
+      checkin: async request => {
+        calls.checkin.push(request)
+        const run = { results: [{ accountId: 'default', label: 'Example', state: 'success', credits: 100, message: '领取成功', window: '2026-12-24', at: new Date(FIXED_NOW).toISOString() }], at: new Date(FIXED_NOW).toISOString(), trigger: 'manual' }
+        checkinState.lastRun = run
+        return run
+      },
       status: async () => { calls.status += 1; return status },
       usage: async (request) => {
         calls.usage.push(request)
@@ -412,13 +434,13 @@ test('client.js stays compatible with the mini-React sandbox (no Set/Map/useMemo
   assert.doesNotMatch(source, /\buseMemo\s*\(/)
 })
 
-test('both realms mount ten Typert descriptors sharing the package name', () => {
+test('both realms mount fourteen Typert descriptors sharing the package name', () => {
   const plugin = loadClientPlugin()
   assert.equal(plugin.mounted.length, 1)
   const { package: pkg, descriptors } = plugin.mounted[0]
   assert.equal(pkg, 'dsh-llm-qoder-acp')
-  assert.equal(descriptors.length, 20)
-  const expected = ['status', 'usage', 'credits', 'warmup', 'configure', 'accounts', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin']
+  assert.equal(descriptors.length, 28)
+  const expected = ['status', 'usage', 'credits', 'warmup', 'configure', 'accounts', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin', 'checkinStatus', 'checkin', 'configureCheckin', 'checkinCredential']
   for (const service of ['qoderAcp', 'qoderIntlAcp']) {
     const mine = descriptors.filter((descriptor) => descriptor.service === service)
     assert.equal(JSON.stringify(mine.map((descriptor) => descriptor.method)), JSON.stringify(expected), service)
@@ -429,7 +451,7 @@ test('both realms mount ten Typert descriptors sharing the package name', () => 
     assert.equal(byMethod.status.parameters.length, 0)
     assert.equal(byMethod.warmup.parameters.length, 0)
     assert.equal(byMethod.accounts.parameters.length, 0)
-    for (const method of ['usage', 'credits', 'configure', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin']) {
+    for (const method of ['usage', 'credits', 'configure', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin', 'checkin', 'configureCheckin', 'checkinCredential']) {
       assert.equal(byMethod[method].parameters.length, 1, method)
       assert.equal(byMethod[method].parameters[0].name, 'request')
       assert.equal(byMethod[method].parameters[0].wire, 'request')
@@ -446,6 +468,141 @@ test('both realms mount ten Typert descriptors sharing the package name', () => 
 })
 
 // ── UsagePill ─────────────────────────────────────────────────────────────
+
+test('multi-account and checkin notices can be dismissed, restored, and persisted per realm', async () => {
+  const noticeStorage = createNoticeStorage()
+  const mountSettings = async (plugin, site) => {
+    const slot = plugin.slotOf('settings.section', site === 'cn' ? 'qoder-acp' : 'qoder-intl-acp')
+    const view = plugin.mount(slot.Component, slot.meta.inject())
+    await flush(); await flush()
+    return view
+  }
+  const plugin = loadClientPlugin({ noticeStorage })
+  const cn = await mountSettings(plugin, 'cn')
+  const control = (view, key) => findOne(view.tree, node => node.props?.[key] === 'true')
+  assert.ok(control(cn, 'data-qdr-risk-banner'))
+  assert.ok(control(cn, 'data-qdr-checkin-risk'))
+  control(cn, 'data-qdr-risk-dismiss').props.onClick()
+  control(cn, 'data-qdr-checkin-risk-dismiss').props.onClick()
+  assert.equal(control(cn, 'data-qdr-risk-banner'), null)
+  assert.equal(control(cn, 'data-qdr-checkin-risk'), null)
+  assert.ok(control(cn, 'data-qdr-risk-restore'))
+  assert.ok(control(cn, 'data-qdr-checkin-risk-restore'))
+  assert.deepEqual(JSON.parse(noticeStorage.read('dsh.qoder-acp.notices.v1')), {
+    'qoder:multi-account': true,
+    'qoder:checkin-risk': true,
+  })
+  control(cn, 'data-qdr-risk-restore').props.onClick()
+  assert.ok(control(cn, 'data-qdr-risk-banner'))
+  assert.equal(control(cn, 'data-qdr-checkin-risk'), null, 'restoring one notice leaves the other dismissed')
+  cn.unmount()
+
+  const intl = await mountSettings(plugin, 'intl')
+  assert.ok(control(intl, 'data-qdr-risk-banner'), 'CN multi-account choice does not hide Intl')
+  assert.ok(control(intl, 'data-qdr-checkin-risk'), 'CN check-in choice does not hide Intl')
+  control(intl, 'data-qdr-risk-dismiss').props.onClick()
+  control(intl, 'data-qdr-checkin-risk-dismiss').props.onClick()
+  assert.equal(control(intl, 'data-qdr-risk-banner'), null)
+  assert.equal(control(intl, 'data-qdr-checkin-risk'), null)
+  intl.unmount()
+
+  const reloaded = loadClientPlugin({ noticeStorage })
+  const cnReloaded = await mountSettings(reloaded, 'cn')
+  assert.ok(control(cnReloaded, 'data-qdr-risk-banner'))
+  assert.equal(control(cnReloaded, 'data-qdr-checkin-risk'), null)
+  control(cnReloaded, 'data-qdr-checkin-risk-restore').props.onClick()
+  assert.ok(control(cnReloaded, 'data-qdr-checkin-risk'))
+  assert.deepEqual(JSON.parse(noticeStorage.read('dsh.qoder-acp.notices.v1')), {
+    'qoder-intl:multi-account': true,
+    'qoder-intl:checkin-risk': true,
+  })
+  cnReloaded.unmount()
+})
+
+test('notice preferences fail open without breaking immediate dismiss and restore', async () => {
+  const noticeStorage = {
+    getItem() { throw new Error('storage blocked') },
+    setItem() { throw new Error('storage blocked') },
+    removeItem() { throw new Error('storage blocked') },
+  }
+  const plugin = loadClientPlugin({ noticeStorage })
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
+  const view = plugin.mount(slot.Component, slot.meta.inject())
+  await flush(); await flush()
+  const control = key => findOne(view.tree, node => node.props?.[key] === 'true')
+  control('data-qdr-risk-dismiss').props.onClick()
+  assert.equal(control('data-qdr-risk-banner'), null)
+  control('data-qdr-risk-restore').props.onClick()
+  assert.ok(control('data-qdr-risk-banner'))
+  view.unmount()
+})
+
+test('both realm checkin panels keep automation opt-in and route manual actions separately', async () => {
+  for (const site of ['cn', 'intl']) {
+    const plugin = loadClientPlugin()
+    const slot = plugin.slotOf('settings.section', site === 'cn' ? 'qoder-acp' : 'qoder-intl-acp')
+    const view = plugin.mount(slot.Component, slot.meta.inject())
+    await flush(); await flush()
+    const control = key => findOne(view.tree, node => node.props?.[key] === 'true')
+    assert.ok(control('data-qdr-checkin-panel'))
+    assert.match(textOf(control('data-qdr-checkin-panel')), /社区|未公开/)
+    assert.equal(control('data-qdr-checkin-automatic').props['aria-checked'], false)
+    assert.equal(control('data-qdr-checkin-time').props.value, '10:05')
+    assert.equal(plugin.calls.checkin.length, 0, 'loading status never checks in')
+    control('data-qdr-checkin-automatic').props.onClick()
+    control('data-qdr-checkin-time').props.onChange({ target: { value: '11:30' } })
+    assert.equal(plugin.calls.configureCheckin.length, 0)
+    control('data-qdr-checkin-save-config').props.onClick()
+    await flush(); await flush()
+    assert.deepEqual(JSON.parse(JSON.stringify(plugin.calls.configureCheckin.at(-1))), { enabled: true, time: '11:30' })
+    control('data-qdr-checkin-now').props.onClick()
+    await flush(); await flush()
+    assert.deepEqual(JSON.parse(JSON.stringify(plugin.calls.checkin.at(-1))), {})
+    assert.match(textOf(view.tree), /签到成功|领取成功/)
+    control('data-qdr-checkin-one').props.onClick()
+    await flush(); await flush()
+    assert.equal(plugin.calls.checkin.at(-1).accountId, 'default')
+    view.unmount()
+  }
+})
+
+test('checkin credentials are write-only in the panel and form fields clear after saving', async () => {
+  const plugin = loadClientPlugin()
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
+  const view = plugin.mount(slot.Component, slot.meta.inject())
+  await flush(); await flush()
+  const control = key => findOne(view.tree, node => node.props?.[key] === 'true')
+  control('data-qdr-checkin-credential').props.onClick(); await flush()
+  assert.equal(control('data-qdr-checkin-token').props.type, 'password')
+  control('data-qdr-checkin-token').props.onChange({ target: { value: 'Bearer dt-test-private' } })
+  control('data-qdr-checkin-headers').props.onChange({ target: { value: '{"Cosy-MachineId":"example-device"}' } })
+  control('data-qdr-checkin-save-credential').props.onClick()
+  await flush(); await flush()
+  const request = plugin.calls.checkinCredential.at(-1)
+  assert.equal(request.accountId, 'default')
+  assert.equal(request.credential.accessToken, 'dt-test-private')
+  assert.equal(control('data-qdr-checkin-token').props.value, '')
+  assert.equal(control('data-qdr-checkin-headers').props.value, '')
+  assert.doesNotMatch(textOf(view.tree), /dt-test-private|example-device/)
+  control('data-qdr-checkin-delete-credential').props.onClick()
+  await flush(); await flush()
+  assert.equal(plugin.calls.checkinCredential.at(-1).credential, null)
+  view.unmount()
+})
+
+test('checkin schedule failures retain the confirmed config and present feedback', async () => {
+  const plugin = loadClientPlugin({ remote: { cn: { configureCheckin: async () => { throw new Error('settings write refused') } } } })
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
+  const view = plugin.mount(slot.Component, slot.meta.inject())
+  await flush(); await flush()
+  const control = key => findOne(view.tree, node => node.props?.[key] === 'true')
+  control('data-qdr-checkin-automatic').props.onClick()
+  control('data-qdr-checkin-save-config').props.onClick()
+  await flush(); await flush()
+  assert.match(textOf(control('data-qdr-checkin-error')), /settings write refused/)
+  assert.equal(plugin.calls.checkin.length, 0)
+  view.unmount()
+})
 
 test('both realm pills calculate remaining quota independently of context and session spend', async () => {
   for (const site of ['cn', 'intl']) {

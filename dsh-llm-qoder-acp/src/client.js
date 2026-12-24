@@ -128,6 +128,10 @@ window.__ModuleLoader__.load({
       { id: `${PACKAGE}#${service}/beginLogin`, service, namespace: service, method: 'beginLogin', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('AccountRequest', anyObject) }], result: codec('BrowserLogin', anyObject) },
       { id: `${PACKAGE}#${service}/pollLogin`, service, namespace: service, method: 'pollLogin', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('AccountRequest', anyObject) }], result: codec('BrowserLogin', anyObject) },
       { id: `${PACKAGE}#${service}/cancelLogin`, service, namespace: service, method: 'cancelLogin', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('AccountRequest', anyObject) }], result: codec('Status', anyObject) },
+      { id: `${PACKAGE}#${service}/checkinStatus`, service, namespace: service, method: 'checkinStatus', invocation: { kind: 'direct' }, parameters: [], result: codec('CheckinStatus', anyObject) },
+      { id: `${PACKAGE}#${service}/checkin`, service, namespace: service, method: 'checkin', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: codec('CheckinRequest', anyObject) }], result: codec('CheckinRun', anyObject) },
+      { id: `${PACKAGE}#${service}/configureCheckin`, service, namespace: service, method: 'configureCheckin', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('CheckinConfigureRequest', anyObject) }], result: codec('CheckinStatus', anyObject) },
+      { id: `${PACKAGE}#${service}/checkinCredential`, service, namespace: service, method: 'checkinCredential', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec('CheckinCredentialRequest', anyObject) }], result: codec('CheckinStatus', anyObject) },
     ]
     const DESCRIPTORS = INSTANCES.flatMap((instance) => descriptorsFor(instance.service))
 
@@ -160,6 +164,19 @@ window.__ModuleLoader__.load({
           await new Promise((resolve) => setTimeout(resolve, 400))
         }
       }
+      // Check-in calls fail fast when the host exposes no check-in method
+      // (older host builds) so the panel can report "not provided" instead of
+      // spinning until a service that will never appear.
+      const checkinNotProvided = () => {
+        const error = new Error(t('Daily check-in is not provided by this host', '当前宿主未提供签到服务'))
+        error.code = 'CHECKIN_NOT_PROVIDED'
+        return error
+      }
+      const checkinCall = async (method, ...args) => {
+        const service = resolveRemoteService(scope, serviceName, method)
+        if (!service) throw checkinNotProvided()
+        return unwrap(await service[method](...args))
+      }
       return {
         status: () => call('status'),
         statusNow: () => {
@@ -176,6 +193,10 @@ window.__ModuleLoader__.load({
         beginLogin: (request) => call('beginLogin', request),
         pollLogin: (request) => call('pollLogin', request),
         cancelLogin: (request) => call('cancelLogin', request),
+        checkinStatus: () => checkinCall('checkinStatus'),
+        checkin: (request) => checkinCall('checkin', request && typeof request === 'object' ? request : {}),
+        configureCheckin: (request) => checkinCall('configureCheckin', request),
+        checkinCredential: (request) => checkinCall('checkinCredential', request),
       }
     }
 
@@ -388,11 +409,76 @@ window.__ModuleLoader__.load({
       '.dsh-qdr-credits{font-variant-numeric:tabular-nums;opacity:.78}',
       '.dsh-qdr-risk-banner{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:var(--dsw-radius-md,12px);border:0.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 8%,transparent);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-qdr-risk-banner strong{font-weight:500;color:var(--dsw-alias-state-warn-primary)}',
+      '.dsh-qdr-notice-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}',
+      '.dsh-qdr-notice-dismiss{box-sizing:border-box;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 8px;border-radius:var(--dsw-radius-sm);border:0.5px solid var(--dsw-alias-border-l3);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:16px;cursor:pointer;white-space:nowrap;transition:background 120ms ease,color 120ms ease}',
+      '@media(hover:hover){.dsh-qdr-notice-dismiss:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
+      '.dsh-qdr-notice-dismiss:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))}',
+      '.dsh-qdr-notice-restore{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 11px;border-radius:var(--dsw-radius-sm);border:0.5px solid var(--dsw-alias-border-l3);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap;transition:background 120ms ease}',
+      '@media(hover:hover){.dsh-qdr-notice-restore:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.dsh-qdr-notice-restore:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))}',
       '@media(pointer:coarse){'
         + '.dsh-qdr-pill-trigger{min-height:36px;padding:6px 10px}'
         + '.dsh-qdr-popover-refresh,.dsh-qdr-refresh{min-height:36px;height:auto;padding:6px 11px}'
+        + '.dsh-qdr-notice-dismiss{min-height:32px;height:auto;padding:4px 10px}'
+        + '.dsh-qdr-notice-restore{min-height:36px;height:auto;padding-top:6px;padding-bottom:6px}'
         + '.dsh-qdr-settings-card .dsh-qdr-card > .dsh-qdr-row{min-height:44px}'
         + '.dsh-qdr-settings-card input,.dsh-qdr-settings-card select,.dsh-qdr-settings-card textarea{font-size:16px}'
+        + '}',
+      '.dsh-qdr-checkin{display:flex;flex-direction:column;gap:10px;min-width:0}',
+      '.dsh-qdr-checkin-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px;flex-wrap:wrap}',
+      '.dsh-qdr-checkin-title{font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary)}',
+      '.dsh-qdr-checkin-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '.dsh-qdr-checkin-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:30px;padding:0 11px;border-radius:var(--dsw-radius-sm);border:0.5px solid var(--dsw-alias-border-l3);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap;transition:background 120ms ease}',
+      '@media(hover:hover){.dsh-qdr-checkin-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.dsh-qdr-checkin-btn:disabled{opacity:.45;cursor:default}',
+      '.dsh-qdr-checkin-btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))}',
+      '.dsh-qdr-checkin-btn-primary{background:var(--dsw-alias-button-primary-fill);border-color:transparent;color:var(--dsw-alias-label-primary-foreground);font-weight:500}',
+      '@media(hover:hover){.dsh-qdr-checkin-btn-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover);border-color:transparent}}',
+      '.dsh-qdr-checkin-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 32%,transparent)}',
+      '@media(hover:hover){.dsh-qdr-checkin-btn-danger:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger)}}',
+      '.dsh-qdr-checkin-card{display:flex;flex-direction:column;padding:2px 6px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-settings-card-fill)}',
+      '.dsh-qdr-checkin-card > * + *{border-top:0.5px solid var(--dsw-alias-border-l2)}',
+      '.dsh-qdr-checkin-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:38px;padding:6px 10px;flex-wrap:wrap}',
+      '.dsh-qdr-checkin-row-label{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:13px;color:var(--dsw-alias-label-primary)}',
+      '.dsh-qdr-checkin-row-value{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary);min-width:0;overflow-wrap:anywhere}',
+      '.dsh-qdr-checkin-hint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);margin:0}',
+      '.dsh-qdr-checkin-risk{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:var(--dsw-radius-md,12px);border:0.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 8%,transparent);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-qdr-checkin-risk strong{font-weight:500;color:var(--dsw-alias-state-warn-primary)}',
+      '.dsh-qdr-checkin-badge{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;corner-shape:round;font-size:11px;line-height:18px;font-weight:500;white-space:nowrap;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary)}',
+      '.dsh-qdr-checkin-dot{display:inline-block;width:6px;height:6px;border-radius:999px;corner-shape:round;flex:0 0 auto}',
+      '.dsh-qdr-checkin-results{display:flex;flex-direction:column;gap:6px;padding:8px 10px}',
+      '.dsh-qdr-checkin-result{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-module-platform);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);min-width:0}',
+      '.dsh-qdr-checkin-result strong{font-weight:500;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}',
+      '.dsh-qdr-checkin-result-message{flex:1 1 100%;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}',
+      '.dsh-qdr-checkin-account{display:flex;flex-direction:column;gap:8px;padding:10px;min-width:0}',
+      '.dsh-qdr-checkin-account-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}',
+      '.dsh-qdr-checkin-account-meta{display:flex;flex-direction:column;gap:4px;min-width:0}',
+      '.dsh-qdr-checkin-account-name{font-size:13px;font-weight:500;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}',
+      '.dsh-qdr-checkin-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '.dsh-qdr-checkin-form{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);border:0.5px solid var(--dsw-alias-border-l2);min-width:0}',
+      '.dsh-qdr-checkin-form-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '.dsh-qdr-checkin-field{display:flex;flex-direction:column;gap:4px;min-width:0}',
+      '.dsh-qdr-checkin-field > span{font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-qdr-checkin-input{box-sizing:border-box;width:100%;font:inherit;font-size:13px;padding:7px 10px;border-radius:var(--dsw-radius-sm);border:0.5px solid var(--dsw-alias-border-l4, color-mix(in srgb, currentColor 18%, transparent));background:var(--dsw-alias-bg-layer-3, transparent);color:var(--dsw-alias-label-primary);outline:none;min-width:0}',
+      '.dsh-qdr-checkin-input::placeholder{color:var(--dsw-alias-label-tertiary)}',
+      '.dsh-qdr-checkin-input:focus-visible{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}',
+      '.dsh-qdr-checkin-input:disabled{opacity:.55}',
+      '.dsh-qdr-checkin-time{width:112px;flex:0 0 auto}',
+      '.dsh-qdr-checkin-textarea{resize:vertical;min-height:64px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:18px}',
+      '.dsh-qdr-checkin-error{color:var(--dsw-alias-state-error-primary);font-size:12px;margin:0;padding:4px 8px;border-radius:var(--dsw-radius-sm);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);overflow-wrap:anywhere}',
+      '.dsh-qdr-checkin-notice{color:var(--dsw-alias-state-success-primary);font-size:12px;margin:0;padding:4px 8px;border-radius:var(--dsw-radius-sm);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent)}',
+      '.dsh-qdr-checkin-switch{box-sizing:border-box;display:inline-flex;align-items:center;width:36px;height:20px;padding:2px;border-radius:999px;corner-shape:round;background:color-mix(in srgb,currentColor 18%,transparent);cursor:pointer;transition:background 120ms ease;flex:0 0 auto}',
+      '.dsh-qdr-checkin-switch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary)}',
+      '.dsh-qdr-checkin-switch:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary)}',
+      '.dsh-qdr-checkin-switch[data-disabled="true"]{opacity:.45;cursor:default}',
+      '.dsh-qdr-checkin-switch-knob{display:block;width:16px;height:16px;border-radius:999px;corner-shape:round;background:var(--dsw-alias-label-primary-foreground);transition:transform 120ms ease}',
+      '.dsh-qdr-checkin-switch[aria-checked="true"] .dsh-qdr-checkin-switch-knob{transform:translateX(16px)}',
+      '@media(pointer:coarse){'
+        + '.dsh-qdr-checkin-btn{min-height:36px;height:auto;padding-top:6px;padding-bottom:6px}'
+        + '.dsh-qdr-checkin-input{font-size:16px}'
+        + '.dsh-qdr-checkin-switch{width:44px;height:26px;padding:3px}'
+        + '.dsh-qdr-checkin-switch-knob{width:20px;height:20px}'
+        + '.dsh-qdr-checkin-switch[aria-checked="true"] .dsh-qdr-checkin-switch-knob{transform:translateX(18px)}'
         + '}',
     ].join('\n')
     const STYLE_ID = 'qoder-acp-rows-style'
@@ -541,10 +627,62 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-qdr-value' }, props.children ?? props.value))
     }
 
+    /** Dismissible notices persisted per realm + notice type; visible by default. */
+    const NOTICE_STORAGE_KEY = 'dsh.qoder-acp.notices.v1'
+    const noticeRealmOf = (value) => (value === 'qoder-intl' ? 'qoder-intl' : 'qoder')
+    const noticeStorageKey = (realm, notice) => `${noticeRealmOf(realm)}:${notice}`
+    const readNoticeDismissals = () => {
+      try {
+        if (typeof localStorage === 'undefined') return {}
+        const raw = localStorage.getItem(NOTICE_STORAGE_KEY)
+        const parsed = raw === null ? null : JSON.parse(raw)
+        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+      } catch {
+        return {}
+      }
+    }
+    const isNoticeDismissed = (realm, notice) => readNoticeDismissals()[noticeStorageKey(realm, notice)] === true
+    const persistNoticeDismissal = (realm, notice, dismissed) => {
+      const stored = readNoticeDismissals()
+      const key = noticeStorageKey(realm, notice)
+      if (dismissed) stored[key] = true
+      else delete stored[key]
+      try {
+        if (typeof localStorage === 'undefined') return
+        if (Object.keys(stored).length === 0 && typeof localStorage.removeItem === 'function') {
+          localStorage.removeItem(NOTICE_STORAGE_KEY)
+        } else {
+          localStorage.setItem(NOTICE_STORAGE_KEY, JSON.stringify(stored))
+        }
+      } catch {
+        // Storage unavailable: the in-memory dismiss state still applies.
+      }
+    }
+    function useNoticeDismissed(realm, notice) {
+      const [dismissed, setDismissed] = React.useState(() => isNoticeDismissed(realm, notice))
+      const dismiss = React.useCallback(() => {
+        setDismissed(true)
+        persistNoticeDismissal(realm, notice, true)
+      }, [realm, notice])
+      const restore = React.useCallback(() => {
+        setDismissed(false)
+        persistNoticeDismissal(realm, notice, false)
+      }, [realm, notice])
+      return [dismissed, dismiss, restore]
+    }
+
     /** Plain-language notice above the account list about shared hardware fingerprint. */
-    function RiskBanner() {
+    function RiskBanner(props) {
       return h('div', { className: 'dsh-qdr-risk-banner', role: 'note', 'data-qdr-risk-banner': 'true' },
-        h('strong', null, t('Multi-account notice', '多账号提醒')),
+        h('div', { className: 'dsh-qdr-notice-head' },
+          h('strong', null, t('Multi-account notice', '多账号提醒')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-qdr-notice-dismiss',
+            'data-qdr-risk-dismiss': 'true',
+            'aria-label': t('Dismiss multi-account notice', '不再提示多账号提醒'),
+            onClick: () => { if (props && typeof props.onDismiss === 'function') props.onDismiss() },
+          }, t("Don't show again", '不再提示'))),
         h('span', null,
           t(
             'Accounts on this machine share the same hardware fingerprint; frequent switching or high concurrency may trigger queue limits. Normal single-account use is unaffected — keep one main account per site at low concurrency.',
@@ -920,8 +1058,633 @@ window.__ModuleLoader__.load({
       { value: 0, label: t('Off (unlimited per-account concurrency)', '关闭（不限单账号并发）') },
     ]
 
+    const CHECKIN_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+    /** UI label for one check-in result state (server messages stay verbatim). */
+    const checkinStateLabel = (state) => ({
+      success: t('Checked in', '签到成功'),
+      already: t('Already checked in', '今日已签到'),
+      inactive: t('No active campaign', '暂无可领活动'),
+      auth_required: t('Credential required', '需要签到凭据'),
+      device_required: t('Device info required', '需要设备信息'),
+      rate_limited: t('Rate limited', '请求过于频繁'),
+      error: t('Failed', '签到失败'),
+    }[state] || (typeof state === 'string' && state.length > 0 ? state : t('Unknown', '未知')))
+
+    const checkinStateColor = (state) => ({
+      success: 'var(--dsw-alias-state-success-primary)',
+      already: 'var(--dsw-alias-state-success-primary)',
+      inactive: 'var(--dsw-alias-label-tertiary)',
+      auth_required: 'var(--dsw-alias-state-warn-primary)',
+      device_required: 'var(--dsw-alias-state-warn-primary)',
+      rate_limited: 'var(--dsw-alias-state-warn-primary)',
+      error: 'var(--dsw-alias-state-error-primary)',
+    }[state] || 'var(--dsw-alias-label-secondary)')
+
+    const checkinTriggerLabel = (trigger) => {
+      if (trigger === 'timer') return t('Timer', '定时')
+      if (trigger === 'manual') return t('Manual', '手动')
+      return typeof trigger === 'string' && trigger.length > 0 ? trigger : '—'
+    }
+
+    /** Error text that never echoes a token or device-headers draft. */
+    const scrubCheckinText = (error, secrets) => {
+      let text = error && typeof error === 'object' && typeof error.message === 'string'
+        ? error.message
+        : (typeof error === 'string' ? error : 'Request failed')
+      const list = Array.isArray(secrets) ? secrets : []
+      for (let i = 0; i < list.length; i += 1) {
+        const secret = typeof list[i] === 'string' ? list[i].trim() : ''
+        if (secret.length >= 4 && text.indexOf(secret) !== -1) text = text.split(secret).join('••••')
+      }
+      return text.length > 320 ? `${text.slice(0, 320)}…` : text
+    }
+
+    const pickLatestCheckinRun = (status, override) => {
+      const fromStatus = status && status.lastRun && typeof status.lastRun === 'object' ? status.lastRun : null
+      const local = override && typeof override === 'object' ? override : null
+      if (!fromStatus) return local
+      if (!local) return fromStatus
+      const a = Date.parse(fromStatus.at || '') || 0
+      const b = Date.parse(local.at || '') || 0
+      return b >= a ? local : fromStatus
+    }
+
+    const latestAccountCheckinResult = (account, run) => {
+      const direct = account && account.lastResult && typeof account.lastResult === 'object' ? account.lastResult : null
+      const fromRun = run && Array.isArray(run.results) && account
+        ? run.results.filter((item) => item && item.accountId === account.accountId)[0]
+        : null
+      if (!direct) return fromRun || null
+      if (!fromRun) return direct
+      const a = Date.parse(direct.at || '') || 0
+      const b = Date.parse(fromRun.at || '') || 0
+      return b >= a ? fromRun : direct
+    }
+
+    const mergeCheckinStatus = (prev, next) => {
+      if (!next || typeof next !== 'object') return prev
+      if (!prev || typeof prev !== 'object') return next
+      const out = { ...next }
+      if (!out.lastRun && prev.lastRun) out.lastRun = prev.lastRun
+      const prevAccounts = Array.isArray(prev.accounts) ? prev.accounts : []
+      const nextAccounts = Array.isArray(next.accounts) ? next.accounts : prevAccounts
+      out.accounts = nextAccounts.map((account) => {
+        const before = account ? prevAccounts.filter((item) => item && item.accountId === account.accountId)[0] : undefined
+        return before && before.lastResult && account && !account.lastResult ? { ...account, lastResult: before.lastResult } : account
+      })
+      return out
+    }
+
+    /**
+     * Independent daily check-in card (community API): schedule, manual runs,
+     * per-account latest results and explicit PAT/Bearer/device credential import.
+     * Every write is user-triggered; no timer or background request runs here.
+     */
+    function CheckinPanel(props) {
+      const client = props.client || {}
+      const notProvided = () => t('Daily check-in is not provided by this host', '当前宿主未提供签到服务')
+      const realm = noticeRealmOf(props.realm)
+      const [status, setStatus] = React.useState(null)
+      const [lastRunOverride, setLastRunOverride] = React.useState(null)
+      const [loading, setLoading] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      const [runningAll, setRunningAll] = React.useState(false)
+      const [runningAccount, setRunningAccount] = React.useState(null)
+      const [draftEnabled, setDraftEnabled] = React.useState(false)
+      const [draftTime, setDraftTime] = React.useState('10:05')
+      const [savingConfig, setSavingConfig] = React.useState(false)
+      const [editorId, setEditorId] = React.useState(null)
+      const [draftToken, setDraftToken] = React.useState('')
+      const [draftHeaders, setDraftHeaders] = React.useState('')
+      const [draftError, setDraftError] = React.useState(null)
+      const [savingCred, setSavingCred] = React.useState(false)
+      const [deletingCred, setDeletingCred] = React.useState(false)
+      const [riskDismissed, dismissRiskNotice, restoreRiskNotice] = useNoticeDismissed(realm, 'checkin-risk')
+
+      const applyConfigDrafts = (next) => {
+        const cfg = next && typeof next === 'object' && next.config && typeof next.config === 'object' ? next.config : null
+        setDraftEnabled(Boolean(cfg && cfg.enabled === true))
+        setDraftTime(cfg && typeof cfg.time === 'string' && CHECKIN_TIME_RE.test(cfg.time) ? cfg.time : '10:05')
+      }
+
+      const acceptStatus = (next) => {
+        if (next && typeof next === 'object' && (next.config || Array.isArray(next.accounts))) setStatus(next)
+      }
+
+      const loadStatus = React.useCallback(async (syncDraft) => {
+        if (typeof client.checkinStatus !== 'function') {
+          setStatus(null)
+          setError(notProvided())
+          return
+        }
+        setLoading(true)
+        try {
+          const next = await client.checkinStatus()
+          if (next && typeof next === 'object') {
+            setStatus(next)
+            if (syncDraft) applyConfigDrafts(next)
+            setError(null)
+          }
+        } catch (e) {
+          setError(scrubCheckinText(e))
+        } finally {
+          setLoading(false)
+        }
+      }, [client])
+
+      React.useEffect(() => { void loadStatus(true) }, [loadStatus])
+
+      const refreshStatus = async () => {
+        if (loading) return
+        setError(null)
+        setNotice(null)
+        await loadStatus(false)
+      }
+
+      const syncAfterRun = async () => {
+        if (typeof client.checkinStatus !== 'function') return
+        try {
+          const next = await client.checkinStatus()
+          if (next && typeof next === 'object') setStatus((prev) => mergeCheckinStatus(prev, next))
+        } catch {
+          // Keep the run result already merged locally.
+        }
+      }
+
+      const applyRun = (run) => {
+        if (!run || typeof run !== 'object') return
+        setLastRunOverride(run)
+        setStatus((prev) => {
+          if (!prev || typeof prev !== 'object') return prev
+          const results = Array.isArray(run.results) ? run.results : []
+          const accounts = Array.isArray(prev.accounts) ? prev.accounts.map((account) => {
+            const hit = results.filter((item) => item && item.accountId === account.accountId)[0]
+            return hit ? { ...account, lastResult: hit } : account
+          }) : prev.accounts
+          return { ...prev, lastRun: run, accounts }
+        })
+      }
+
+      const runAll = async () => {
+        if (runningAll || runningAccount !== null) return
+        if (typeof client.checkin !== 'function') {
+          setError(notProvided())
+          return
+        }
+        setError(null)
+        setNotice(null)
+        setRunningAll(true)
+        try {
+          const run = await client.checkin({})
+          applyRun(run)
+          await syncAfterRun()
+        } catch (e) {
+          setError(scrubCheckinText(e))
+        } finally {
+          setRunningAll(false)
+        }
+      }
+
+      const runOne = async (accountId) => {
+        if (runningAll || runningAccount !== null) return
+        if (typeof client.checkin !== 'function') {
+          setError(notProvided())
+          return
+        }
+        setError(null)
+        setNotice(null)
+        setRunningAccount(accountId)
+        try {
+          const run = await client.checkin({ accountId })
+          applyRun(run)
+          await syncAfterRun()
+        } catch (e) {
+          setError(scrubCheckinText(e))
+        } finally {
+          setRunningAccount(null)
+        }
+      }
+
+      const saveConfig = async () => {
+        if (savingConfig) return
+        const time = typeof draftTime === 'string' ? draftTime.trim() : ''
+        if (!CHECKIN_TIME_RE.test(time)) {
+          setNotice(null)
+          setError(t('Time must be HH:MM (00:00–23:59)', '时间格式需为 HH:MM（00:00–23:59）'))
+          return
+        }
+        if (typeof client.configureCheckin !== 'function') {
+          setNotice(null)
+          setError(notProvided())
+          return
+        }
+        const enabled = draftEnabled === true
+        setSavingConfig(true)
+        setError(null)
+        setNotice(null)
+        try {
+          const next = await client.configureCheckin({ enabled, time })
+          if (next && typeof next === 'object' && next.config) {
+            setStatus(next)
+            applyConfigDrafts(next)
+          } else {
+            setStatus((prev) => (prev && typeof prev === 'object' ? { ...prev, config: { enabled, time } } : prev))
+          }
+          setNotice(t('Check-in schedule saved', '签到设置已保存'))
+        } catch (e) {
+          setError(scrubCheckinText(e))
+        } finally {
+          setSavingConfig(false)
+        }
+      }
+
+      const toggleEditor = (accountId) => {
+        setDraftError(null)
+        if (editorId === accountId) {
+          setEditorId(null)
+          setDraftToken('')
+          setDraftHeaders('')
+          return
+        }
+        setEditorId(accountId)
+        setDraftToken('')
+        setDraftHeaders('')
+      }
+
+      const closeEditor = () => {
+        setEditorId(null)
+        setDraftToken('')
+        setDraftHeaders('')
+        setDraftError(null)
+      }
+
+      const saveCredential = async (account) => {
+        if (savingCred || deletingCred) return
+        if (typeof client.checkinCredential !== 'function') {
+          setDraftError(notProvided())
+          return
+        }
+        const accountId = String(account && account.accountId ? account.accountId : '')
+        const rawToken = typeof draftToken === 'string' ? draftToken.trim() : ''
+        const rawHeaders = typeof draftHeaders === 'string' ? draftHeaders.trim() : ''
+        let headers = {}
+        if (rawHeaders.length > 0) {
+          let parsed
+          try {
+            parsed = JSON.parse(rawHeaders)
+          } catch {
+            setDraftError(t('Device headers must be valid JSON', '设备 headers 需为合法 JSON 对象'))
+            return
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            setDraftError(t('Device headers must be a JSON object of strings', '设备 headers 需为 JSON 对象且值为字符串'))
+            return
+          }
+          const keys = Object.keys(parsed)
+          for (let i = 0; i < keys.length; i += 1) {
+            if (typeof parsed[keys[i]] !== 'string') {
+              setDraftError(t('Device headers values must be strings', '设备 headers 的值需为字符串'))
+              return
+            }
+          }
+          headers = parsed
+        }
+        let accessToken
+        let personalToken
+        if (rawToken.length > 0) {
+          if (/^Bearer\s+/i.test(rawToken)) {
+            accessToken = rawToken.replace(/^Bearer\s+/i, '').trim()
+            if (accessToken.length === 0) {
+              setDraftError(t('Bearer token is missing after the prefix', 'Bearer 后缺少访问令牌'))
+              return
+            }
+          } else {
+            personalToken = rawToken
+          }
+        }
+        if (!accessToken && !personalToken && Object.keys(headers).length === 0) {
+          setDraftError(t('Enter a PAT/Bearer credential or device headers JSON', '请填写 PAT/Bearer 凭据或设备 headers JSON'))
+          return
+        }
+        const credential = {
+          headers,
+          ...(accessToken ? { accessToken } : {}),
+          ...(personalToken ? { personalToken } : {}),
+        }
+        const secrets = [draftToken, rawToken, accessToken, personalToken, draftHeaders, rawHeaders]
+        setSavingCred(true)
+        setDraftError(null)
+        setError(null)
+        setNotice(null)
+        try {
+          const next = await client.checkinCredential({ accountId, credential })
+          acceptStatus(next)
+          setDraftToken('')
+          setDraftHeaders('')
+          setNotice(t('Credential saved', '签到凭据已保存'))
+        } catch (e) {
+          setDraftError(scrubCheckinText(e, secrets))
+        } finally {
+          setSavingCred(false)
+        }
+      }
+
+      const deleteCredential = async (account) => {
+        if (savingCred || deletingCred) return
+        if (typeof client.checkinCredential !== 'function') {
+          setDraftError(notProvided())
+          return
+        }
+        const accountId = String(account && account.accountId ? account.accountId : '')
+        setDeletingCred(true)
+        setDraftError(null)
+        setError(null)
+        setNotice(null)
+        try {
+          const next = await client.checkinCredential({ accountId, credential: null })
+          acceptStatus(next)
+          setDraftToken('')
+          setDraftHeaders('')
+          setNotice(t('Credential removed', '签到凭据已删除'))
+        } catch (e) {
+          setDraftError(scrubCheckinText(e, [draftToken, draftHeaders]))
+        } finally {
+          setDeletingCred(false)
+        }
+      }
+
+      const latestRun = pickLatestCheckinRun(status, lastRunOverride)
+      const accounts = status && Array.isArray(status.accounts) ? status.accounts : []
+      const allBusy = runningAll || runningAccount !== null
+      const credBusy = savingCred || deletingCred
+      const savedEnabled = Boolean(status && status.config && status.config.enabled === true)
+      const savedTime = status && status.config && typeof status.config.time === 'string' ? status.config.time : '10:05'
+      const nextRunValue = !status
+        ? '—'
+        : (savedEnabled
+          ? (status.nextRun ? formatLocalTime(status.nextRun) : t(`Scheduled ${savedTime} (UTC+8)`, `已排定 ${savedTime}（UTC+8）`))
+          : t('Not enabled', '未开启'))
+      const statusRunning = Boolean((status && status.running) || runningAll)
+
+      const resultNode = (result, key) => {
+        if (!result || typeof result !== 'object') return null
+        const tone = checkinStateColor(result.state)
+        const credits = Number(result.credits)
+        const accountId = String(result.accountId || '')
+        return h('div', { key, className: 'dsh-qdr-checkin-result', 'data-qdr-checkin-result': accountId },
+          h('span', { className: 'dsh-qdr-checkin-badge', style: { color: tone } },
+            h('span', { className: 'dsh-qdr-checkin-dot', style: { background: tone } }),
+            checkinStateLabel(result.state)),
+          h('strong', null, result.label || accountId || '—'),
+          Number.isFinite(credits) && credits > 0 ? h('span', null, `+${formatCredits(credits)} ${creditsUnit()}`) : null,
+          typeof result.message === 'string' && result.message.length > 0
+            ? h('span', { className: 'dsh-qdr-checkin-result-message' }, result.message)
+            : null,
+          result.at ? h('span', { className: 'dsh-qdr-checkin-hint' }, formatLocalTime(result.at)) : null)
+      }
+
+      const credentialForm = (account, accountId) => h('div', {
+        className: 'dsh-qdr-checkin-form',
+        'data-qdr-checkin-credential-form': accountId,
+      },
+        h('label', { className: 'dsh-qdr-checkin-field' },
+          h('span', null, t('Credential (PAT or Bearer)', '签到凭据（PAT 或 Bearer）')),
+          h('input', {
+            type: 'password',
+            className: 'dsh-qdr-checkin-input',
+            value: draftToken,
+            placeholder: t('PAT, or Bearer <token>', 'PAT，或以 Bearer 开头的访问令牌'),
+            'aria-label': t('Check-in credential (PAT or Bearer)', '签到凭据（PAT 或 Bearer）'),
+            'data-qdr-checkin-token': 'true',
+            autoComplete: 'off',
+            spellCheck: false,
+            disabled: credBusy,
+            onChange: (event) => {
+              setDraftToken(event && event.target ? String(event.target.value ?? '') : '')
+              setDraftError(null)
+            },
+          }),
+          h('span', { className: 'dsh-qdr-checkin-hint' }, t(
+            'Starts with "Bearer " → used directly as the access token; otherwise treated as a PAT and exchanged. Saving clears these fields; stored secrets are never shown again.',
+            '以 Bearer 开头按访问令牌直接使用，其余按 PAT 兑换；保存后清空输入框，已存凭据不会回显。'))),
+        h('label', { className: 'dsh-qdr-checkin-field' },
+          h('span', null, t('Device headers JSON (own real device)', '设备 headers JSON（真实本人设备）')),
+          h('textarea', {
+            className: 'dsh-qdr-checkin-input dsh-qdr-checkin-textarea',
+            rows: 3,
+            value: draftHeaders,
+            placeholder: '{"Cosy-MachineId":"…","Cosy-MachineToken":"…"}',
+            'aria-label': t('Device headers JSON', '设备 headers JSON'),
+            'data-qdr-checkin-headers': 'true',
+            spellCheck: false,
+            disabled: credBusy,
+            onChange: (event) => {
+              setDraftHeaders(event && event.target ? String(event.target.value ?? '') : '')
+              setDraftError(null)
+            },
+          }),
+          h('span', { className: 'dsh-qdr-checkin-hint' }, t(
+            'Optional. Only your own real Cosy-* device headers; missing or mismatched device info may be risk-controlled or report device required. Nothing is generated or decrypted automatically.',
+            '可选，仅限本人对应站点的真实 Cosy-* 设备头；缺少时可能被风控降级或提示需配置设备，不会自动生成或解密设备信息。'))),
+        draftError ? h('p', { role: 'alert', className: 'dsh-qdr-checkin-error', 'data-qdr-checkin-credential-error': 'true' }, draftError) : null,
+        h('div', { className: 'dsh-qdr-checkin-form-actions' },
+          h('button', {
+            type: 'button',
+            className: 'dsh-qdr-checkin-btn dsh-qdr-checkin-btn-primary',
+            'data-qdr-checkin-save-credential': 'true',
+            disabled: credBusy,
+            onClick: () => void saveCredential(account),
+          }, savingCred ? t('Saving…', '保存中…') : t('Save credential', '保存凭据')),
+          account && account.hasCredential ? h('button', {
+            type: 'button',
+            className: 'dsh-qdr-checkin-btn dsh-qdr-checkin-btn-danger',
+            'data-qdr-checkin-delete-credential': 'true',
+            disabled: credBusy,
+            onClick: () => void deleteCredential(account),
+          }, deletingCred ? t('Deleting…', '删除中…') : t('Delete credential', '删除凭据')) : null,
+          h('button', {
+            type: 'button',
+            className: 'dsh-qdr-checkin-btn',
+            'data-qdr-checkin-cancel-credential': 'true',
+            disabled: credBusy,
+            onClick: closeEditor,
+          }, t('Cancel', '取消'))))
+
+      const accountCard = (account, index) => {
+        const accountId = String(account && account.accountId ? account.accountId : `account-${index}`)
+        const editing = editorId === accountId
+        const lastResult = latestAccountCheckinResult(account, latestRun)
+        const rowRunning = runningAccount === accountId
+        const rowBusy = allBusy || savingConfig || credBusy || rowRunning
+        return h('div', { key: accountId, className: 'dsh-qdr-checkin-account', 'data-qdr-checkin-account': accountId },
+          h('div', { className: 'dsh-qdr-checkin-account-head' },
+            h('div', { className: 'dsh-qdr-checkin-account-meta' },
+              h('span', { className: 'dsh-qdr-checkin-account-name' }, (account && (account.label || account.accountId)) || accountId),
+              h('div', { className: 'dsh-qdr-checkin-badges' },
+                h('span', { className: 'dsh-qdr-checkin-badge' }, account && account.hasCredential ? t('Credential configured', '凭据已配置') : t('Credential missing', '凭据未配置')),
+                h('span', { className: 'dsh-qdr-checkin-badge' }, account && account.hasDevice ? t('Device configured', '设备已配置') : t('Device missing', '设备未配置')),
+                account && account.enabled === false ? h('span', { className: 'dsh-qdr-checkin-badge' }, t('Disabled', '已停用')) : null)),
+            h('div', { className: 'dsh-qdr-checkin-actions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-qdr-checkin-btn dsh-qdr-checkin-btn-primary',
+                'data-qdr-checkin-one': 'true',
+                'data-account-id': accountId,
+                disabled: rowBusy || !status,
+                onClick: () => void runOne(accountId),
+              }, rowRunning ? t('Checking in…', '签到中…') : t('Check in', '签到')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-qdr-checkin-btn',
+                'data-qdr-checkin-credential': 'true',
+                'aria-expanded': editing,
+                disabled: credBusy,
+                onClick: () => toggleEditor(accountId),
+              }, editing ? t('Close credential', '收起凭据配置') : t('Configure credential', '配置凭据')))),
+          lastResult
+            ? resultNode(lastResult, `${accountId}-last`)
+            : h('span', { className: 'dsh-qdr-checkin-hint' }, t('No check-in result yet', '暂无签到记录')),
+          editing ? credentialForm(account, accountId) : null)
+      }
+
+      return h('section', {
+        className: 'dsh-qdr-checkin',
+        'data-qdr-checkin-panel': 'true',
+        'aria-label': t('Daily check-in (community API)', '每日签到（社区接口）'),
+      },
+        h('div', { className: 'dsh-qdr-checkin-head' },
+          h('span', { className: 'dsh-qdr-checkin-title' }, t('Daily check-in (community API)', '每日签到（社区接口）')),
+          h('div', { className: 'dsh-qdr-checkin-actions' },
+            riskDismissed ? h('button', {
+              type: 'button',
+              className: 'dsh-qdr-notice-restore',
+              'data-qdr-checkin-risk-restore': 'true',
+              'aria-label': t('Show community API risk notice', '显示社区接口风险提示'),
+              onClick: restoreRiskNotice,
+            }, t('Show notice', '显示提醒')) : null,
+            h('button', {
+              type: 'button',
+              className: 'dsh-qdr-checkin-btn',
+              'data-qdr-checkin-refresh': 'true',
+              disabled: loading || allBusy,
+              onClick: () => void refreshStatus(),
+            }, loading ? '…' : t('Refresh status', '刷新状态')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-qdr-checkin-btn dsh-qdr-checkin-btn-primary',
+              'data-qdr-checkin-now': 'true',
+              disabled: !status || loading || allBusy,
+              onClick: () => void runAll(),
+            }, runningAll ? t('Checking in…', '签到中…') : t('Check in all', '一键全部签到')))),
+        riskDismissed ? null : h('div', { className: 'dsh-qdr-checkin-risk', role: 'note', 'data-qdr-checkin-risk': 'true' },
+          h('div', { className: 'dsh-qdr-notice-head' },
+            h('strong', null, t('Community API risk notice', '社区接口风险提示')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-qdr-notice-dismiss',
+              'data-qdr-checkin-risk-dismiss': 'true',
+              'aria-label': t('Dismiss community API risk notice', '不再提示社区接口风险提示'),
+              onClick: dismissRiskNotice,
+            }, t("Don't show again", '不再提示'))),
+          h('span', null, t(
+            'Uses an unofficial community API; endpoints may change or stop working at any time. The daily campaign refreshes at 10:00 UTC+8 and is limited to eligible paid/trial personal accounts; rewards are not guaranteed.',
+            '使用非官方公开API，接口随时可能变更或失效；活动每日UTC+8 10:00刷新，仅个人付费/试用等符合资格的账号适用，不保证领取到账。')),
+          h('span', null, t(
+            'Check-in needs its own PAT/Bearer credential and never reads or decrypts the encrypted CLI sign-in state. Automatic check-in is off by default and only runs after you enable and save it.',
+            '签到需单独配置PAT/Bearer；不会读取加密CLI登录态。自动签到默认关闭，需手动开启并保存后生效。'))),
+        error ? h('p', { role: 'alert', className: 'dsh-qdr-checkin-error', 'data-qdr-checkin-error': 'true' }, error) : null,
+        notice ? h('p', { role: 'status', className: 'dsh-qdr-checkin-notice', 'data-qdr-checkin-notice': 'true' }, notice) : null,
+        h('div', { className: 'dsh-qdr-checkin-card', 'data-qdr-checkin-status': 'true' },
+          h('div', { className: 'dsh-qdr-checkin-row' },
+            h('span', { className: 'dsh-qdr-checkin-row-label' }, h('span', null, t('Current window', '当前窗口'))),
+            h('span', { className: 'dsh-qdr-checkin-row-value' }, status && status.window ? String(status.window) : '—')),
+          h('div', { className: 'dsh-qdr-checkin-row' },
+            h('span', { className: 'dsh-qdr-checkin-row-label' }, h('span', null, t('Next automatic run', '下次自动签到'))),
+            h('span', { className: 'dsh-qdr-checkin-row-value' }, nextRunValue)),
+          h('div', { className: 'dsh-qdr-checkin-row' },
+            h('span', { className: 'dsh-qdr-checkin-row-label' }, h('span', null, t('Run state', '运行状态'))),
+            h('span', { className: 'dsh-qdr-checkin-row-value' }, statusRunning ? t('Checking in…', '签到中…') : t('Idle', '空闲'))),
+          h('div', { className: 'dsh-qdr-checkin-row', 'data-qdr-checkin-last': 'true' },
+            h('span', { className: 'dsh-qdr-checkin-row-label' },
+              h('span', null, t('Last result', '上次结果')),
+              latestRun ? h('span', { className: 'dsh-qdr-checkin-hint' }, `${formatLocalTime(latestRun.at)} · ${checkinTriggerLabel(latestRun.trigger)}`) : null),
+            latestRun && Array.isArray(latestRun.results) && latestRun.results.length > 0
+              ? null
+              : h('span', { className: 'dsh-qdr-checkin-row-value' }, latestRun ? t('No account results', '无账号结果') : t('No runs yet', '暂无记录'))),
+          latestRun && Array.isArray(latestRun.results) && latestRun.results.length > 0
+            ? h('div', { className: 'dsh-qdr-checkin-results' }, ...latestRun.results.map((result, i) => resultNode(result, `${result && result.accountId}-${i}`)))
+            : null),
+        h('div', { className: 'dsh-qdr-checkin-card', 'data-qdr-checkin-config': 'true' },
+          h('div', { className: 'dsh-qdr-checkin-row' },
+            h('div', { className: 'dsh-qdr-checkin-row-label' },
+              h('span', null, t('Automatic check-in', '自动签到')),
+              h('span', { className: 'dsh-qdr-checkin-hint' },
+                draftEnabled
+                  ? t('On — runs once per window at the time below', '已开启 · 每个窗口到点自动执行一次')
+                  : t('Off by default', '默认关闭，手动开启并保存后生效'))),
+            h('span', {
+              role: 'switch',
+              'aria-checked': draftEnabled,
+              'aria-label': t('Automatic check-in', '自动签到'),
+              tabIndex: status ? 0 : -1,
+              'data-qdr-checkin-automatic': 'true',
+              'data-disabled': !status || savingConfig ? 'true' : undefined,
+              className: 'dsh-qdr-checkin-switch',
+              onClick: () => {
+                if (!status || savingConfig) return
+                setDraftEnabled(!draftEnabled)
+                setNotice(null)
+              },
+              onKeyDown: (event) => {
+                if (event.key !== ' ' && event.key !== 'Enter') return
+                if (typeof event.preventDefault === 'function') event.preventDefault()
+                if (!status || savingConfig) return
+                setDraftEnabled(!draftEnabled)
+                setNotice(null)
+              },
+            }, h('span', { className: 'dsh-qdr-checkin-switch-knob', 'aria-hidden': 'true' }))),
+          h('div', { className: 'dsh-qdr-checkin-row' },
+            h('div', { className: 'dsh-qdr-checkin-row-label' },
+              h('span', null, t('Automatic time (UTC+8)', '自动签到时间（UTC+8）')),
+              h('span', { className: 'dsh-qdr-checkin-hint' }, t('HH:MM, default 10:05', 'HH:MM，默认 10:05'))),
+            h('input', {
+              type: 'time',
+              className: 'dsh-qdr-checkin-input dsh-qdr-checkin-time',
+              value: draftTime,
+              placeholder: '10:05',
+              'aria-label': t('Automatic check-in time (HH:MM)', '自动签到时间（HH:MM）'),
+              'data-qdr-checkin-time': 'true',
+              disabled: !status || savingConfig,
+              onChange: (event) => {
+                setDraftTime(event && event.target ? String(event.target.value ?? '') : '')
+                setNotice(null)
+              },
+            })),
+          h('div', { className: 'dsh-qdr-checkin-row' },
+            h('span', { className: 'dsh-qdr-checkin-row-label' },
+              h('span', { className: 'dsh-qdr-checkin-hint' }, t('The timer only runs while the host is running; saving applies the schedule.', '定时任务只在宿主运行期间执行；保存后生效。'))),
+            h('button', {
+              type: 'button',
+              className: 'dsh-qdr-checkin-btn dsh-qdr-checkin-btn-primary',
+              'data-qdr-checkin-save-config': 'true',
+              disabled: !status || savingConfig,
+              onClick: () => void saveConfig(),
+            }, savingConfig ? t('Saving…', '保存中…') : t('Save settings', '保存设置')))),
+        h('div', { className: 'dsh-qdr-checkin-card', 'data-qdr-checkin-accounts': 'true' },
+          accounts.length === 0
+            ? h('div', { className: 'dsh-qdr-checkin-row' },
+              h('span', { className: 'dsh-qdr-checkin-hint' }, status ? t('No accounts available for check-in', '暂无可用签到账号') : t('Check-in status unavailable', '签到状态暂不可用')))
+            : accounts.map((account, index) => accountCard(account, index))))
+    }
+
     function SettingsCard(props) {
       const cliName = props.cliName || 'qodercn'
+      const realm = noticeRealmOf(
+        props.realm
+        || (props.settingsStore && props.settingsStore.current && props.settingsStore.current.provider),
+      )
       const transportOptions = [
         { value: 'auto', label: t('Auto · HTTP first', '自动 · HTTP 优先') },
         { value: 'http', label: 'Streamable HTTP' },
@@ -937,6 +1700,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
       const [openKey, setOpenKey] = React.useState(null)
+      const [riskDismissed, dismissRiskNotice, restoreRiskNotice] = useNoticeDismissed(realm, 'multi-account')
       const hasSignedInAccount = (snap) => Boolean(
         snap && Array.isArray(snap.accounts)
         && snap.accounts.some((account) => account && typeof account.email === 'string' && account.email.length > 0),
@@ -1094,10 +1858,18 @@ window.__ModuleLoader__.load({
           accountAdapter: qoderAccountAdapter(props.client),
           login: qoderLogin(props.client),
           quota: qoderAccountQuota(props.client),
-          headerBanner: h(RiskBanner, null),
+          headerBanner: riskDismissed ? null : h(RiskBanner, { onDismiss: dismissRiskNotice }),
+          headerActions: riskDismissed ? h('button', {
+            type: 'button',
+            className: 'dsh-qdr-notice-restore',
+            'data-qdr-risk-restore': 'true',
+            'aria-label': t('Show multi-account notice', '显示多账号提醒'),
+            onClick: restoreRiskNotice,
+          }, t('Show notice', '显示提醒')) : undefined,
           disabled: busy,
           onStatus: (next) => syncStatus(next, false),
         }) : null,
+        h(CheckinPanel, { client: props.client, realm }),
         status ? h('div', { className: 'dsh-qdr-section' },
           h('div', { className: 'dsh-qdr-section-head' },
             h('span', { className: 'dsh-qdr-section-title' }, t('Environment', '运行环境'))),
@@ -1192,7 +1964,7 @@ window.__ModuleLoader__.load({
             id: instance.sectionId,
             order: instance.order,
             label: () => instance.label,
-            inject: () => ({ client, label: instance.label, cliName: instance.cliName, settingsStore }),
+            inject: () => ({ client, label: instance.label, cliName: instance.cliName, realm: instance.provider, settingsStore }),
           }, SettingsCard)), `qoder-acp: settings section ${instance.provider}`)
           ctx.effect(() => ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register({
             name: 'settings.models.provider-card',
