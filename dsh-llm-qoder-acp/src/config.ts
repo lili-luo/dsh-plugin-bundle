@@ -62,7 +62,7 @@ export interface Config {
   maxLiveSessions: number
   /** Maximum concurrent model requests per provider instance. */
   maxConcurrentRequests: number
-  /** Per-account concurrent request ceiling; conservative default against Qoder 10605 queue risk control. */
+  /** Per-account concurrent request ceiling; 0 disables the per-account limit. Conservative default against Qoder 10605 queue risk control. */
   maxConcurrentPerAccount: Volatile<number>
   /** No-progress deadline for one prompt turn; any streamed update refreshes it. */
   maxIdleMs: number
@@ -107,7 +107,7 @@ export const Config: z<Config> = z.object({
   mcpTransport: z.union(MCP_TRANSPORTS).default('auto').volatile(),
   maxLiveSessions: z.number().step(1).min(1).max(64).default(8),
   maxConcurrentRequests: z.number().step(1).min(1).max(256).default(8),
-  maxConcurrentPerAccount: z.number().step(1).min(1).max(16).default(2).volatile(),
+  maxConcurrentPerAccount: z.number().step(1).min(0).max(16).default(2).volatile(),
   maxIdleMs: z.number().step(1).min(1_000).default(15 * 60_000),
   queueNoticeMs: z.number().step(1).min(5_000).default(45_000),
   idleSessionTtlMs: z.number().step(1).min(10_000).default(8 * 60_000),

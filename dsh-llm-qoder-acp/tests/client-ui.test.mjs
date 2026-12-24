@@ -956,13 +956,37 @@ test('MCP transport and rate-limit rotation rows patch the live overrides', asyn
   concurrencyRow.props.onClick()
   await flush()
   choices = findAll(view.tree, (node) => node.tag === 'button' && node.props['aria-checked'] !== undefined)
-  assert.deepEqual(choices.map(textOf), ['1', '2', '4', '8'])
+  assert.deepEqual(choices.map(textOf), ['1', '2', '4', '8', '关闭（不限单账号并发）'])
   choices.find((node) => textOf(node) === '4').props.onClick()
   await flush()
   await flush()
   assert.equal(JSON.stringify(plugin.calls.configure.at(-1)), JSON.stringify({ maxConcurrentPerAccount: 4 }))
   assert.match(textOf(view.tree), /单账号并发上限4/)
   view.unmount()
+})
+
+test('both realm settings preserve and submit the disabled per-account limit', async () => {
+  for (const site of ['cn', 'intl']) {
+    const plugin = loadClientPlugin({ remote: { [site]: {
+      status: async () => ({ ...makeSiteFixture(site), maxConcurrentPerAccount: 0 }),
+    } } })
+    const slot = plugin.slotOf('settings.section', site === 'cn' ? 'qoder-acp' : 'qoder-intl-acp')
+    const view = plugin.mount(slot.Component, slot.meta.inject())
+    await flush(); await flush()
+    const row = () => findOne(view.tree, node => node.tag === 'button' && textOf(node).startsWith('单账号并发上限'))
+    assert.match(textOf(row()), /关闭（不限单账号并发）/)
+    row().props.onClick(); await flush()
+    let choices = findAll(view.tree, node => node.props?.['aria-checked'] !== undefined)
+    assert.equal(choices.find(node => textOf(node) === '关闭（不限单账号并发）').props['aria-checked'], true)
+    choices.find(node => textOf(node) === '2').props.onClick(); await flush(); await flush()
+    assert.equal(plugin.calls.configure.at(-1).maxConcurrentPerAccount, 2)
+    row().props.onClick(); await flush()
+    choices = findAll(view.tree, node => node.props?.['aria-checked'] !== undefined)
+    choices.find(node => textOf(node) === '关闭（不限单账号并发）').props.onClick(); await flush(); await flush()
+    assert.equal(plugin.calls.configure.at(-1).maxConcurrentPerAccount, 0)
+    assert.match(textOf(row()), /关闭（不限单账号并发）/)
+    view.unmount()
+  }
 })
 
 test('the intl settings card binds qoderIntlAcp, label Qoder Intl, and cliName qoder', async () => {

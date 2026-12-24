@@ -119,7 +119,7 @@ CLI 以固定参数启动，内置文件/终端工具被关闭，DSH 工具经�
 - **多账号隔离**：`accounts` 中每个隔离账号的 `home` 作为独立的 `QODERCN_CONFIG_DIR`（国内）或 `QODER_CONFIG_DIR`（国际）传入子进程，配合 `QODER*_FORCE_FILE_STORAGE=true` 将登录凭据写入各自目录，互不覆盖。支持 `priority`（1..999）与 `weight`（1..100）调度、`visibleModels` 按账号收敛可用模型、`useSystemAccount` 保留本机默认 `~/.qoder-cn` / `~/.qoder` 账号。
 - **为什么谨慎多开**：Qoder 的 **`10605` / `p4` 排队风控与设备硬件指纹和出口 IP 绑定**，同一台机器上的多个 `QODER_CONFIG_DIR` 账号共享 `machine_id` 与 IP。单号正常使用不受影响，高频并发与频繁跨号重试容易触发排队甚至级联风控。
 - **保守护栏默认值**：
-  - 单账号并发上限 `maxConcurrentPerAccount = 2`（设置页可选 `1/2/4/8`）；
+  - 单账号并发上限 `maxConcurrentPerAccount = 2`（设置页可选 `1/2/4/8` 或「关闭（不限单账号并发）」）；`0` 仅取消单账号上限，全局请求/进程上限及风控冷却仍生效，高并发可能增加排队风险；
   - `10605` / `queue_failed` / `p4` / `model_queued` 识别为 `RATE_LIMIT` 并带 `isQueueLimit=true` 与 **10 分钟长冷却**（`providerRetryAfterMs = 600000`），**绝不**在 10605 时自动切换账号重放请求；
   - 普通限流（如 429）的自动换号 `rotateOnRateLimit` 默认 `false`，仅手动开启后、且本轮尚未产出任何内容块时才对非 10605 限流透明切换账号；
   - 会话进程模型为 process-per-session（主对话、子代理独立进程互不干扰），主会话空闲 8 分钟、子代理空闲 45 秒自动回收，插件启动与退出时自动清理孤儿 `--acp` / stdio 桥进程。
@@ -145,7 +145,7 @@ CLI 以固定参数启动，内置文件/终端工具被关闭，DSH 工具经�
 | `mcpTransport` | `auto` | `auto`（HTTP 优先）/ `http` / `stdio` |
 | `maxLiveSessions` | `8` | 常驻 ACP 进程许可上限 |
 | `maxConcurrentRequests` | `8` | 实例并发模型请求上限 |
-| `maxConcurrentPerAccount` | `2` | 单账号并发请求上限（1–16），10605 防风控护栏 |
+| `maxConcurrentPerAccount` | `2` | `1–16` 为单账号并发上限；`0` 关闭该上限，全局请求/进程限制仍生效 |
 | `maxIdleMs` | `900000` | 单轮无进展截止时间（15 分钟），流式输出与工具调用会刷新 |
 | `queueNoticeMs` | `45000` | 超过该时长未推进则标记排队疑似，药丸显示提示 |
 | `idleSessionTtlMs` / `subagentSessionTtlMs` | `480000` / `45000` | 主会话 / 子代理空闲会话回收时间 |

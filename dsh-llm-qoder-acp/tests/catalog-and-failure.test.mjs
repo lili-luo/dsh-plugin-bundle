@@ -109,6 +109,8 @@ test('config defaults match the anti-risk posture and volatile helpers read thro
   assert.equal(current(defaults.mcpTransport), 'auto')
   assert.equal(current(defaults.contextWindow), 0)
   assert.equal(current(defaults.maxConcurrentPerAccount), 2)
+  assert.equal(current(Config({ maxConcurrentPerAccount: 0 }).maxConcurrentPerAccount), 0)
+  assert.throws(() => Config({ maxConcurrentPerAccount: -1 }))
   assert.equal(defaults.maxConcurrentRequests, 8)
   assert.equal(defaults.maxLiveSessions, 8)
   assert.equal(current(defaults.rotateOnRateLimit), false)

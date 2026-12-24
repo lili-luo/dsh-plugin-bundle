@@ -814,6 +814,50 @@ test('the per-account concurrency gate bounds simultaneous model requests', asyn
 
 // ── environments, accounts, proxies ──────────────────────────────────────
 
+test('disabling the per-account limit permits concurrent prompts in both realms', async () => {
+  for (const site of ['cn', 'intl']) {
+    const { adapter, runtime, prompts } = makeRuntime({ site, config: { maxConcurrentPerAccount: 0 }, admissionTimeoutMs: 150 })
+    assert.equal(runtime.status().maxConcurrentPerAccount, 0)
+    const results = await Promise.all([1, 2, 3].map(index => collect(adapter.stream({
+      provider: site === 'cn' ? 'qoder' : 'qoder-intl', model: MODEL,
+      sessionId: `unlimited-${site}-${index}`, messages: [sys, user(`u${index}`, 'SLEEP 400')],
+    }))))
+    assert.equal(prompts().length, 3)
+    assert.ok(results.every(chunks => finishOf(chunks).reason.kind === 'stop'))
+    assert.equal(runtime.configure({ maxConcurrentPerAccount: 2 }).maxConcurrentPerAccount, 2)
+    assert.equal(runtime.configure({ maxConcurrentPerAccount: 0 }).maxConcurrentPerAccount, 0)
+    assert.equal(runtime.configure({ maxConcurrentPerAccount: -1 }).maxConcurrentPerAccount, 1)
+    assert.equal(runtime.configure({ maxConcurrentPerAccount: 0.1 }).maxConcurrentPerAccount, 1)
+  }
+})
+
+test('disabling the per-account limit retains global request admission', async () => {
+  const { adapter, prompts } = makeRuntime({ config: { maxConcurrentPerAccount: 0, maxConcurrentRequests: 1 }, admissionTimeoutMs: 150 })
+  const base = { provider: 'qoder', model: MODEL }
+  const first = collect(adapter.stream({ ...base, sessionId: 'global-first', messages: [sys, user('u1', 'SLEEP 500')] }))
+  try {
+    await waitFor(() => prompts().length === 1)
+    await assert.rejects(collect(adapter.stream({ ...base, sessionId: 'global-second', messages: [sys, user('u2', 'hello')] })),
+      error => error.code === 'MAX_SESSIONS' && /concurrent model requests/.test(error.message))
+    assert.equal(prompts().length, 1)
+  } finally {
+    assert.equal(finishOf(await first).reason.kind, 'stop')
+  }
+})
+
+test('remote configuration accepts zero for the disabled per-account limit', async () => {
+  const { runtime } = makeRuntime()
+  const writes = []
+  const self = { options: { runtime, settingsNs: 'llm-qoder-acp' }, ctx: {
+    get: name => name === 'settings' ? { writable: true, update: async (ns, patch) => writes.push({ ns, patch }) } : undefined,
+  } }
+  const status = await QoderRemote.prototype.configure.call(self, { maxConcurrentPerAccount: 0 })
+  assert.equal(status.maxConcurrentPerAccount, 0)
+  assert.equal(writes[0].patch.maxConcurrentPerAccount, 0)
+  await assert.rejects(QoderRemote.prototype.configure.call(self, { maxConcurrentPerAccount: -1 }), /Invalid qoder maxConcurrentPerAccount/)
+  assert.equal(runtime.status().maxConcurrentPerAccount, 0)
+})
+
 test('switching models rebinds a conversation to an account that serves the new model', async () => {
   const accounts = ['auto', 'fast'].map((model, index) => ({
     id: `acc-${index}`, displayName: model, home: '', enabled: true, env: {},
@@ -967,7 +1011,8 @@ test('remote invocations expose ten methods per realm with strict request parsin
   assert.deepEqual(parsed.visibleModels, ['auto', 'fast'])
   assert.deepEqual(configureCodec.parse({ accounts: [{ id: 'acc-a', displayName: 'A', home: '/tmp/a', enabled: true, env: { HTTP_PROXY: 'http://p' }, contextWindow: 0, visibleModels: [], priority: 1, weight: 1 }] }).accounts, [{ id: 'acc-a', displayName: 'A', home: '/tmp/a', enabled: true, env: { HTTP_PROXY: 'http://p' }, contextWindow: 0, visibleModels: [], priority: 1, weight: 1 }])
   assert.throws(() => configureCodec.parse({ mcpTransport: 'sse' }), /mcpTransport/)
-  assert.throws(() => configureCodec.parse({ maxConcurrentPerAccount: 0 }), /maxConcurrentPerAccount/)
+  assert.equal(configureCodec.parse({ maxConcurrentPerAccount: 0 }).maxConcurrentPerAccount, 0)
+  assert.throws(() => configureCodec.parse({ maxConcurrentPerAccount: -1 }), /maxConcurrentPerAccount/)
   assert.throws(() => configureCodec.parse({ rotateOnRateLimit: 'yes' }), /rotateOnRateLimit/)
   assert.throws(() => configureCodec.parse({ visibleModels: 'nope' }), /visibleModels/)
   assert.throws(() => configureCodec.parse({ defaultEffort: 'extreme' }), /defaultEffort/)

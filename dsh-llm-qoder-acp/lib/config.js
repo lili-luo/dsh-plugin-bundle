@@ -23,7 +23,7 @@ export const Config = z.object({
     mcpTransport: z.union(MCP_TRANSPORTS).default('auto').volatile(),
     maxLiveSessions: z.number().step(1).min(1).max(64).default(8),
     maxConcurrentRequests: z.number().step(1).min(1).max(256).default(8),
-    maxConcurrentPerAccount: z.number().step(1).min(1).max(16).default(2).volatile(),
+    maxConcurrentPerAccount: z.number().step(1).min(0).max(16).default(2).volatile(),
     maxIdleMs: z.number().step(1).min(1_000).default(15 * 60_000),
     queueNoticeMs: z.number().step(1).min(5_000).default(45_000),
     idleSessionTtlMs: z.number().step(1).min(10_000).default(8 * 60_000),

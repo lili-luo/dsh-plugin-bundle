@@ -10,7 +10,7 @@
  * and never macOS keychain creation.
  *
  * Anti-risk guardrails for Qoder's shared-hardware `machine_id` model:
- * - bounded per-account concurrent requests (`maxConcurrentPerAccount`, default 2);
+ * - bounded per-account concurrent requests (`maxConcurrentPerAccount`, default 2; 0 disables the per-account limit);
  * - `10605` / `queue_failed` marks a 10-minute cooldown on that account, resets
  *   the session, and NEVER triggers cross-account rotation (even when
  *   `rotateOnRateLimit` is enabled);
@@ -630,7 +630,7 @@ export class QoderRuntime {
   /** Effective per-account concurrency ceiling. */
   maxConcurrentPerAccount(): number {
     const value = this.overrides.maxConcurrentPerAccount ?? current(this.host.config.maxConcurrentPerAccount)
-    return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_CONCURRENT_PER_ACCOUNT
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : DEFAULT_MAX_CONCURRENT_PER_ACCOUNT
   }
 
   /** Whether non-10605 rate limits may rotate to another pool account. */
@@ -1166,7 +1166,9 @@ export class QoderRuntime {
       id => liveByAccount.get(id) ?? 0,
       id => {
         const active = this.activeRequestsByAccount.get(id) ?? 0
-        return active / Math.max(1, this.maxConcurrentPerAccount())
+        const limit = this.maxConcurrentPerAccount()
+        // 0 disables the ceiling; keep raw active count as the load score so pick still spreads work.
+        return limit > 0 ? active / limit : active
       },
     )
     if (pick === undefined) {
@@ -1252,7 +1254,10 @@ export class QoderRuntime {
       }
     }
     if (next.maxConcurrentPerAccount !== undefined) {
-      next.maxConcurrentPerAccount = Math.max(1, Math.min(16, Math.round(next.maxConcurrentPerAccount) || 1))
+      const rounded = Math.round(next.maxConcurrentPerAccount)
+      next.maxConcurrentPerAccount = next.maxConcurrentPerAccount === 0
+        ? 0
+        : (Number.isFinite(rounded) ? Math.max(1, Math.min(16, rounded)) : 1)
     }
     if (next.accounts !== undefined) next.accounts = next.accounts.map(profile => ({ ...profile }))
     const overrides = { ...this.overrides, ...next }
@@ -2317,7 +2322,8 @@ export class QoderRuntime {
 
   private tryReserveAccountSlot(accountId: string): boolean {
     const active = this.activeRequestsByAccount.get(accountId) ?? 0
-    if (active >= this.maxConcurrentPerAccount()) return false
+    const limit = this.maxConcurrentPerAccount()
+    if (limit > 0 && active >= limit) return false
     this.activeRequestsByAccount.set(accountId, active + 1)
     return true
   }

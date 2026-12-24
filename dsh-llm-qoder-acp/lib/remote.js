@@ -158,7 +158,7 @@ function parseConfigureRequest(value) {
     }
     if (record.maxConcurrentPerAccount !== undefined) {
         if (typeof record.maxConcurrentPerAccount !== 'number' || !Number.isInteger(record.maxConcurrentPerAccount)
-            || record.maxConcurrentPerAccount < 1 || record.maxConcurrentPerAccount > 16) {
+            || record.maxConcurrentPerAccount < 0 || record.maxConcurrentPerAccount > 16) {
             throw new TypeError('Invalid qoder maxConcurrentPerAccount');
         }
         out.maxConcurrentPerAccount = record.maxConcurrentPerAccount;

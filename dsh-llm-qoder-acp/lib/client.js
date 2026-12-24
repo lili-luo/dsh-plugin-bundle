@@ -2024,6 +2024,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           ref: props.buttonRef || undefined,
+          ...(props.title ? { title: props.title } : {}),
           ...(menu ? { role: 'menuitem' } : {}),
           'aria-expanded': isOpen,
           'aria-label': `${props.label} ${current ? current.label : ''}`.trim(),
@@ -2436,7 +2437,10 @@ window.__ModuleLoader__.load({
         h('span', { style: { opacity: 0.68 } }, props.label), h('span', null, props.value))
     }
 
-    const CONCURRENCY_OPTIONS = [1, 2, 4, 8].map((value) => ({ value, label: String(value) }))
+    const CONCURRENCY_OPTIONS = [
+      ...[1, 2, 4, 8].map((value) => ({ value, label: String(value) })),
+      { value: 0, label: t('Off (unlimited per-account concurrency)', '关闭（不限单账号并发）') },
+    ]
 
     function SettingsCard(props) {
       const cliName = props.cliName || 'qodercn'
@@ -2582,6 +2586,10 @@ window.__ModuleLoader__.load({
             label: t('Concurrency per account', '单账号并发上限'),
             options: CONCURRENCY_OPTIONS,
             value: status.maxConcurrentPerAccount ?? 2,
+            title: t(
+              'Off (0) lifts only the per-account concurrency cap; global request/process limits still apply. Default: 2.',
+              '关闭（0）仅取消单账号并发上限，全局请求/进程上限仍生效；默认值为 2。',
+            ),
             disabled: busy,
             open: openKey === 'concurrency',
             onToggle: (next) => setOpenKey(next ? 'concurrency' : null),
