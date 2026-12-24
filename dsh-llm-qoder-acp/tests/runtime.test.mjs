@@ -203,6 +203,7 @@ test('buildAcpArgv keeps --tools empty at the very end and mirrors the six layer
     '--settings', JSON.stringify({ autoMemoryEnabled: false, autoMemoryUserScopeEnabled: false, mcp: { lazyLoad: false } }),
     '--allowed-tools', `mcp__${serverName}__*`,
     '--system-prompt', bridgeSystemPrompt(toolPrefix(serverName)),
+    '--context-window', '1000000',
     '--tools', '',
   ])
   assert.equal(argv.at(-2), '--tools')

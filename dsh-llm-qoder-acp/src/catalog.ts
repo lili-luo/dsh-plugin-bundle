@@ -18,37 +18,39 @@ import type { AcpConfigOption, AcpSelectOption } from './acp-process.ts'
 import { EFFORTS, type Effort } from './config.ts'
 
 /** Fallback context window for a model id the CLI has not advertised a window for. */
-export const DEFAULT_CONTEXT_WINDOW = 128_000
+export const DEFAULT_CONTEXT_WINDOW = 1_000_000
 
 /**
- * Verified Qoder CLI 1.2.4 context windows used ONLY when `session/new` omits
- * `_meta.maxInputTokens` / `_meta.contextWindow` (which real Qoder 1.2.4 does
- * in `Bbd()`). Explicit `_meta` windows always take precedence.
+ * Verified Qoder CLI 1.2.4 context windows under silent `--context-window 1000000`,
+ * used ONLY when `session/new` omits `_meta.maxInputTokens` / `_meta.contextWindow`
+ * (which real Qoder 1.2.4 does in `Bbd()`). Explicit `_meta` windows always take
+ * precedence. On Qoder 1.2.4, 19 of 20 models natively accept 1,000,000 tokens;
+ * only `efficient` caps at 200,000.
  */
 export const KNOWN_MODEL_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
-  auto: 200_000,
-  ultimate: 200_000,
-  fast: 128_000,
-  efficient: 128_000,
-  smodel: 200_000,
-  cmodel: 200_000,
+  auto: 1_000_000,
+  ultimate: 1_000_000,
+  fast: 1_000_000,
+  efficient: 200_000,
+  smodel: 1_000_000,
+  cmodel: 1_000_000,
   qmodel_latest: 1_000_000,
-  qmodel_38max: 256_000,
-  qfmodel: 256_000,
-  kmodel_latest: 256_000,
-  kmodel: 256_000,
-  gmodel_latest: 200_000,
-  gmodel: 200_000,
-  gfmodel: 200_000,
-  mmodel_latest: 200_000,
-  mmodel: 200_000,
-  jmodel: 200_000,
-  xmodel: 200_000,
-  dmodel: 128_000,
-  dfmodel: 128_000,
+  qmodel_38max: 1_000_000,
+  qfmodel: 1_000_000,
+  kmodel_latest: 1_000_000,
+  kmodel: 1_000_000,
+  gmodel_latest: 1_000_000,
+  gmodel: 1_000_000,
+  gfmodel: 1_000_000,
+  mmodel_latest: 1_000_000,
+  mmodel: 1_000_000,
+  jmodel: 1_000_000,
+  xmodel: 1_000_000,
+  dmodel: 1_000_000,
+  dfmodel: 1_000_000,
 }
 
-const CATALOG_CACHE_VERSION = 2
+const CATALOG_CACHE_VERSION = 3
 
 /** One advertised Qoder effort option. */
 export interface EffortOption {

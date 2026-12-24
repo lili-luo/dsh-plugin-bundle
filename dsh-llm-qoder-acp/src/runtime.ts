@@ -31,7 +31,7 @@ import {
   type AcpSpawner, type AcpStdioMcpServer, type AcpUsageUpdate,
 } from './acp-process.ts'
 import {
-  ModelCatalog, effortValueFor, effortsFromValues, extractEffortsFromConfigOptions, nearestEffort,
+  DEFAULT_CONTEXT_WINDOW, ModelCatalog, effortValueFor, effortsFromValues, extractEffortsFromConfigOptions, nearestEffort,
 } from './catalog.ts'
 import {
   AccountPool, accountVisibleModels, buildLayouts, ensureLayout,
@@ -150,13 +150,24 @@ export function sanitizeQoderMcpName(name: string): string {
 
 /**
  * Build the `qodercn --acp` / `qoder --acp` launch argv, verified on Qoder CLI
- * 1.2.4. `--tools ""` MUST stay at the very end so built-in tools are stripped
- * while injected `mcp__<serverName>__*` tools survive as first-class tools.
+ * 1.2.4. `--context-window` defaults silently to 1,000,000 (1M) so every
+ * 1M-capable model uses full 1M context while 200K-only models (`efficient`)
+ * fall back cleanly inside Qoder CLI; `--tools ""` MUST stay at the very end so
+ * built-in tools are stripped while injected `mcp__<serverName>__*` tools
+ * survive as first-class tools.
  * @param binary - resolved Qoder CLI executable.
  * @param serverName - this session's MCP server name (`dsh_<16 hex>`).
+ * @param contextWindow - requested CLI context window in tokens (default 1,000,000).
  * @returns the complete child argv.
  */
-export function buildAcpArgv(binary: string, serverName: string): string[] {
+export function buildAcpArgv(
+  binary: string,
+  serverName: string,
+  contextWindow: number = DEFAULT_CONTEXT_WINDOW,
+): string[] {
+  const windowArg = Number.isInteger(contextWindow) && contextWindow > 0
+    ? ['--context-window', String(contextWindow)]
+    : []
   return [
     binary,
     '--acp',
@@ -167,6 +178,7 @@ export function buildAcpArgv(binary: string, serverName: string): string[] {
     '--settings', JSON.stringify({ autoMemoryEnabled: false, autoMemoryUserScopeEnabled: false, mcp: { lazyLoad: false } }),
     '--allowed-tools', `mcp__${serverName}__*`,
     '--system-prompt', bridgeSystemPrompt(toolPrefix(serverName)),
+    ...windowArg,
     '--tools', '',
   ]
 }
@@ -1874,8 +1886,11 @@ export class QoderRuntime {
       conv.serverName = serverName
       conv.advertisedTools = [...tools]
       conv.fingerprint = this.fingerprint(system, tools)
+      const requestedContextWindow = this.accountContextWindow(account) > 0
+        ? this.accountContextWindow(account)
+        : DEFAULT_CONTEXT_WINDOW
       const proc = new AcpProcess({
-        argv: buildAcpArgv(this.binary as string, serverName),
+        argv: buildAcpArgv(this.binary as string, serverName, requestedContextWindow),
         cwd: workspace,
         spawn: this.host.spawnAcp,
         clientVersion: CLIENT_VERSION,

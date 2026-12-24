@@ -41,13 +41,13 @@ export function bridgeSystemPrompt(prefix) {
     ].join('\n');
 }
 /**
- * Replay budget for history plus live input: 512 KiB. A conversation that no
- * longer fits is refused explicitly so DSH compacts instead of the plugin
- * silently dropping context.
+ * Replay budget for history plus live input: 1.5 MiB (sized for Qoder's 1M
+ * context window). A conversation that no longer fits is refused explicitly so
+ * DSH compacts instead of the plugin silently dropping context.
  */
-export const REPLAY_BUDGET_BYTES = 512 * 1024;
+export const REPLAY_BUDGET_BYTES = 1536 * 1024;
 /** Absolute prompt ceiling for the ACP transport; no replay may ever exceed it. */
-export const MAX_REPLAY_BYTES = 1024 * 1024;
+export const MAX_REPLAY_BYTES = 2048 * 1024;
 const CONTEXT_OPEN = '<dsh_context>\n';
 const CONTEXT_CLOSE = '\n</dsh_context>\n\n';
 const HISTORY_OPEN = '<dsh_history>\n';
