@@ -492,6 +492,56 @@
       ]
     },
     {
+      "name": "dsh-llm-qoder-acp",
+      "title": {
+        "en": "Qoder Intl Model Provider (ACP)",
+        "zh": "Qoder Intl 模型接入（ACP）"
+      },
+      "description": {
+        "en": "DeepSeek Harness primary model provider driving the official Qoder International CLI (`qoder --acp`) over ACP v1: loopback HTTP/stdio MCP bridge for DSH tools, model multiplier badges and `/usage` quota pill, headless authorization-link sign-in, `QODER_CONFIG_DIR` multi-account isolation, and 10605 anti-risk-control guardrails.",
+        "zh": "DSH 主模型提供方：经 ACP v1 驱动本地官方 Qoder 国际版 CLI（`qoder --acp`），使用回环 HTTP/stdio MCP 调用 DSH 自有工具，显示模型倍率徽标与 `/usage` 剩余额度，支持无头授权链接登录、`QODER_CONFIG_DIR` 多账号隔离与 10605 防风控护栏。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InFvZGVyLWJnIiB4MT0iOCIgeTE9IjYiIHgyPSI1NiIgeTI9IjU4IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMxRTZCRkYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiM0RjQ2RTUiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMEVBNUU5Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJxb2Rlci1hY2NlbnQiIHgxPSIyMiIgeTE9IjIwIiB4Mj0iNDgiIHkyPSI0OCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjRkZGRkZGIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0JBRTZGRCIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTYiIGZpbGw9InVybCgjcW9kZXItYmcpIi8+CiAgPGNpcmNsZSBjeD0iMzAiIGN5PSIzMCIgcj0iMTQiIHN0cm9rZT0idXJsKCNxb2Rlci1hY2NlbnQpIiBzdHJva2Utd2lkdGg9IjUuNSIvPgogIDxwYXRoIGQ9Ik0zOSAzOUw0OCA0OCIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utd2lkdGg9IjUuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPGNpcmNsZSBjeD0iMzAiIGN5PSIzMCIgcj0iNC4yIiBmaWxsPSIjRkZGRkZGIi8+Cjwvc3ZnPgo=",
+      "author": "lili-luo",
+      "homepage": "https://github.com/lili-luo/dsh-plugin-bundle/tree/main/dsh-llm-qoder-acp#readme",
+      "repository": {
+        "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+        "directory": "dsh-llm-qoder-acp"
+      },
+      "metadata": {
+        "category": "llm-provider",
+        "keywords": [
+          "dsh",
+          "dsh-plugin",
+          "dsh-bundle",
+          "qoder",
+          "qoder-intl",
+          "acp",
+          "llm-provider"
+        ],
+        "labels": [
+          "acp",
+          "multi-account",
+          "quota"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798103787,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "a7f5cb371eea9a643fd51b72d61f4d33bb0608f6",
+            "path": "dsh-llm-qoder-acp"
+          }
+        }
+      ]
+    },
+    {
       "name": "dsh-tokenscope",
       "title": {
         "en": "TokenScope usage insights",
