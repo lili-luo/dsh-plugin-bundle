@@ -1522,10 +1522,11 @@ function createAccountPanel(deps) {
 
 /**
  * Minimal browser half of dsh-llm-qoder-acp:
- * 1. Compact provider pill beside the composer model seat: per-session context
- *    occupancy, credits consumed in this session, and a prominent queue hint
- *    when Qoder queues the request (10605 / p4). Strictly hidden unless a
- *    Qoder model is active.
+ * 1. Compact provider pill beside the composer model seat: account remaining
+ *    quota ratio, credits consumed in this DSH session, and a prominent queue
+ *    hint when Qoder queues the request (10605 / p4). Context occupancy,
+ *    account balance and session details stay in the popover only. Strictly
+ *    hidden unless a Qoder model is active.
  * 2. Settings section for the connection, context window, reasoning effort,
  *    MCP transport, per-account concurrency, rate-limit rotation, the
  *    credit-metered model list and isolated accounts.
@@ -1549,6 +1550,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = 'dsh-llm-qoder-acp'
     const INSTANCES = [
       { provider: 'qoder-intl', service: 'qoderIntlAcp', sectionId: 'qoder-intl-acp', pillId: 'qoder-intl-acp-usage', cardKey: 'llm-qoder-intl-acp', label: 'Qoder Intl', cliName: 'qoder', order: 46 },
+      { provider: 'qoder', service: 'qoderAcp', sectionId: 'qoder-acp', pillId: 'qoder-acp-usage', cardKey: 'llm-qoder-acp', label: 'Qoder', cliName: 'qodercn', order: 45 },
     ]
 
     const isZh = () => typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
@@ -1598,7 +1600,7 @@ window.__ModuleLoader__.load({
     })
 
     /**
-     * Headless device-authorization login: spawns `qoder login`
+     * Headless device-authorization login: spawns `qoder login` / `qodercn login`
      * in headless mode on the host and returns ONLY the clickable OAuth
      * authorization URL (`https://qoder.(com|cn)/device/selectAccounts?...`).
      * Works identically on local desktops and GUI-less VPS servers.
@@ -1768,6 +1770,20 @@ window.__ModuleLoader__.load({
     const creditsPlan = (snap) => (snap && typeof snap.planName === 'string' && snap.planName.length > 0 ? snap.planName : '')
     const creditsAccount = (snap) => (snap && typeof snap.accountLabel === 'string' && snap.accountLabel.length > 0 ? snap.accountLabel : '')
     const creditsGroups = (snap) => (snap && Array.isArray(snap.groups) ? snap.groups.filter((g) => g && Number.isFinite(g.total) && g.total > 0) : [])
+    /**
+     * Account remaining quota ratio derived from the live snapshot (never from
+     * a hardcoded plan total). Prefers the snapshot's own total, otherwise the
+     * sum of positive group totals; undefined when either side is unavailable.
+     */
+    const creditsRemainingFraction = (snap) => {
+      const remaining = creditsRemaining(snap)
+      if (remaining === undefined) return undefined
+      const groups = creditsGroups(snap)
+      const groupTotal = groups.reduce((sum, group) => sum + group.total, 0)
+      const total = Number.isFinite(snap.total) && snap.total > 0 ? snap.total : (groupTotal > 0 ? groupTotal : undefined)
+      if (total === undefined || total <= 0) return undefined
+      return Math.max(0, Math.min(1, remaining / total))
+    }
     const groupLabel = (group) => {
       if (group.kind === 'plan') return t('Plan credits', '套餐积分')
       if (group.kind === 'addon') return t('Add-on credits', '附加包积分')
@@ -1793,29 +1809,36 @@ window.__ModuleLoader__.load({
     }
     const pct = (fraction) => (fraction < 0.1 ? `${(fraction * 100).toFixed(1)}%` : `${Math.round(fraction * 100)}%`)
     const fractionColor = (fraction) => (fraction > 0.8 ? 'var(--dsw-alias-state-error-primary)' : fraction > 0.6 ? 'var(--dsw-alias-state-warn-primary)' : 'inherit')
-    const usageBar = (fraction, width = 64) => h('span', {
-      'aria-hidden': 'true',
-      className: 'dsh-qdr-bar',
-      style: {
-        display: 'inline-block',
-        width,
-        height: 4,
-        borderRadius: 999,
-        background: 'color-mix(in srgb, currentColor 16%, transparent)',
-        overflow: 'hidden',
-        verticalAlign: 'middle',
-        flexShrink: 0,
-      },
-    }, h('span', {
-      className: 'dsh-qdr-bar-fill',
-      style: {
-        display: 'block',
-        height: '100%',
-        width: pct(fraction),
-        borderRadius: 999,
-        background: fractionColor(fraction) === 'inherit' ? 'currentColor' : fractionColor(fraction),
-      },
-    }))
+    // Remaining-quota bars invert the occupancy thresholds: low remaining is bad.
+    const remainingFractionColor = (fraction) => (fraction <= 0.1 ? 'var(--dsw-alias-state-error-primary)' : fraction <= 0.25 ? 'var(--dsw-alias-state-warn-primary)' : 'inherit')
+    const usageBar = (fraction, width = 64, mode = 'occupancy') => {
+      const tone = mode === 'remaining' ? remainingFractionColor(fraction) : fractionColor(fraction)
+      return h('span', {
+        'aria-hidden': 'true',
+        className: 'dsh-qdr-bar',
+        ...(mode === 'remaining' ? { 'data-qdr-bar': 'remaining' } : {}),
+        style: {
+          display: 'inline-block',
+          width,
+          height: 4,
+          borderRadius: 999,
+          background: 'color-mix(in srgb, currentColor 16%, transparent)',
+          overflow: 'hidden',
+          verticalAlign: 'middle',
+          flexShrink: 0,
+        },
+      }, h('span', {
+        className: 'dsh-qdr-bar-fill',
+        ...(mode === 'remaining' ? { 'data-qdr-bar-fill': 'remaining' } : {}),
+        style: {
+          display: 'block',
+          height: '100%',
+          width: pct(fraction),
+          borderRadius: 999,
+          background: tone === 'inherit' ? 'currentColor' : tone,
+        },
+      }))
+    }
 
     const stateDotColor = (state) => ({
       ready: 'var(--dsw-alias-state-success-primary)',
@@ -2053,7 +2076,7 @@ window.__ModuleLoader__.load({
     function UsagePill(props) {
       const state = useStore(props.store)
       const fallbackSettingsStore = React.useRef(null)
-      if (!fallbackSettingsStore.current) fallbackSettingsStore.current = createSettingsStore(props.provider || 'qoder-intl')
+      if (!fallbackSettingsStore.current) fallbackSettingsStore.current = createSettingsStore(props.provider || 'qoder')
       const settingsSnap = useStore(props.settingsStore || fallbackSettingsStore.current)
       const configuredWindow = settingsSnap ? settingsSnap.configuredContextWindow : 0
       const selection = state && state.current
@@ -2188,19 +2211,46 @@ window.__ModuleLoader__.load({
       const fraction = contextFraction(usage)
       const queued = !!usage && usage.queueSuspected === true
       const hasSessionCredits = !!usage && Number.isFinite(usage.totalCredits) && usage.totalCredits >= 0
-      const pillSessionCredits = hasSessionCredits && usage.totalCredits > 0 ? usage.totalCredits : undefined
-      const popoverSessionCredits = hasSessionCredits ? usage.totalCredits : undefined
+      const sessionCredits = hasSessionCredits ? usage.totalCredits : undefined
       const remaining = creditsRemaining(credits)
+      const remainingRatio = creditsRemainingFraction(credits)
+      const creditsFailed = !!credits && credits.status === 'error'
+      // Only an error snapshot that preserved previous numbers is stale; cached:true is a normal TTL cache hit.
+      const quotaStale = creditsFailed && remaining !== undefined
+      const staleLabel = t('Last known', '上次额度')
       const plan = creditsPlan(credits)
       const account = creditsAccount(credits)
       const groups = creditsGroups(credits)
       const cacheHit = cacheHitLabel(usage)
-      const title = queued
-        ? t('Qoder is likely queued (10605 / p4 queue risk control)', 'Qoder 可能正在排队（10605 / p4 排队风控）')
-        : (remaining !== undefined
-          ? t(`${label}: ${formatCredits(remaining)} credits remaining${plan ? ` (${plan})` : ''}`, `${label} 剩余 ${formatCredits(remaining)} 积分${plan ? `（${plan}）` : ''}`)
-          : (!usage && error ? t(`Qoder session usage unavailable: ${error}`, `Qoder 会话用量读取失败：${error}`) : t('Qoder credits and session', 'Qoder 额度与会话')))
-      return h('span', { ref: rootRef, className: 'dsh-qdr-pill', style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+      const titleParts = []
+      if (queued) titleParts.push(t('Qoder is likely queued (10605 / p4 queue risk control)', 'Qoder 可能正在排队（10605 / p4 排队风控）'))
+      const detailParts = []
+      if (remaining !== undefined) {
+        detailParts.push(t(`remaining ${formatCredits(remaining)} credits${plan ? ` (${plan})` : ''}`, `剩余 ${formatCredits(remaining)} 积分${plan ? `（${plan}）` : ''}`))
+      }
+      if (remainingRatio !== undefined) {
+        detailParts.push(t(`account quota remaining ${pct(remainingRatio)}`, `账号剩余额度 ${pct(remainingRatio)}`))
+      }
+      if (quotaStale) {
+        detailParts.push(t('last known quota, may be stale', '上次额度，可能已过期'))
+      }
+      if (sessionCredits !== undefined) {
+        detailParts.push(t(`session spent ${formatCredits(sessionCredits)} credits`, `本会话已消耗 ${formatCredits(sessionCredits)} 积分`))
+      }
+      if (usage || fraction !== undefined) {
+        const ctxTitle = fraction === undefined ? contextLabel(usage) : `${contextLabel(usage)} (${pct(fraction)})`
+        detailParts.push(t(`context ${ctxTitle}`, `上下文 ${ctxTitle}`))
+      }
+      if (detailParts.length > 0) titleParts.push(`${label}: ${detailParts.join(' · ')}`)
+      if (titleParts.length > 0) {
+        if (error) titleParts.push(error)
+      } else if (error) {
+        titleParts.push(t(`Qoder session usage unavailable: ${error}`, `Qoder 会话用量读取失败：${error}`))
+      } else {
+        titleParts.push(t('Qoder credits and session', 'Qoder 额度与会话'))
+      }
+      const title = titleParts.join(' · ')
+      return h('span', { ref: rootRef, className: 'dsh-qdr-pill', ...(quotaStale ? { 'data-qdr-stale': 'true' } : {}), style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
         h('button', {
           type: 'button',
           className: 'dsh-qdr-pill-trigger',
@@ -2210,16 +2260,24 @@ window.__ModuleLoader__.load({
           onClick: () => { setOpen(!open); if (!open) void refresh(false) },
         },
           h('span', null, label),
-          remaining !== undefined
-            ? h('span', { className: 'dsh-qdr-credits', style: { fontWeight: 500, opacity: 1 } }, `· ${formatCredits(remaining)} ${creditsUnit()}`)
-            : null,
-          fraction === undefined ? null : usageBar(fraction, 40),
-          fraction !== undefined || remaining === undefined
-            ? h('span', { style: { fontWeight: 500 } }, `${contextLabel(usage)} ctx`)
-            : null,
-          remaining === undefined && pillSessionCredits !== undefined
-            ? h('span', { className: 'dsh-qdr-credits' }, `· ${formatCredits(pillSessionCredits)} ${creditsUnit()}`)
-            : null,
+          h('span', { className: 'dsh-qdr-credits', style: { fontWeight: 500, opacity: 1 } }, `· ${t(`Session ${sessionCredits === undefined ? '—' : formatCredits(sessionCredits)} credits`, `本会话 ${sessionCredits === undefined ? '—' : formatCredits(sessionCredits)} 积分`)}`),
+          remainingRatio === undefined ? null : usageBar(remainingRatio, 40, 'remaining'),
+          quotaStale ? h('span', {
+            className: 'dsh-qdr-stale',
+            'data-qdr-stale': 'true',
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              padding: '1px 6px',
+              borderRadius: 999,
+              fontSize: 11,
+              lineHeight: '16px',
+              fontWeight: 500,
+              whiteSpace: 'nowrap',
+              background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
+              color: 'var(--dsw-alias-state-warn-primary)',
+            },
+          }, staleLabel) : null,
           queued ? h('span', { className: 'dsh-qdr-queue' }, t('Queued', '排队中')) : null,
           !usage && remaining === undefined && error ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, '!') : null),
         open ? h('div', {
@@ -2251,7 +2309,10 @@ window.__ModuleLoader__.load({
           },
         },
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 6 } },
-            h('span', { style: { fontWeight: 500, fontSize: 12 } }, t(`${label} credits`, `${label} 账号额度`)),
+            h('span', { style: { fontWeight: 500, fontSize: 12 } },
+              quotaStale
+                ? t(`${label} credits · last known`, `${label} 账号额度 · 上次结果`)
+                : t(`${label} credits`, `${label} 账号额度`)),
             h('button', {
               type: 'button',
               className: 'dsh-qdr-popover-refresh',
@@ -2262,7 +2323,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
             account.length > 0 ? h(Row, { label: t('Account', '账号'), value: account }) : null,
             h(Row, {
-              label: t('Remaining credits', '剩余积分'),
+              label: quotaStale ? t('Remaining credits (last known)', '剩余积分（上次结果）') : t('Remaining credits', '剩余积分'),
               value: remaining !== undefined
                 ? h('span', { className: 'dsh-qdr-credits-pill' },
                   `${formatCredits(remaining)} ${creditsUnit()}`,
@@ -2313,9 +2374,17 @@ window.__ModuleLoader__.load({
                 h(Row, {
                   key: 'credits',
                   label: t('Session credits', '本会话积分'),
-                  value: popoverSessionCredits === undefined ? '—' : `${formatCredits(popoverSessionCredits)} ${creditsUnit()}`,
+                  value: sessionCredits === undefined ? '—' : `${formatCredits(sessionCredits)} ${creditsUnit()}`,
                 }),
-                h(Row, { key: 'updated', label: t('Updated', '更新时间'), value: usage && usage.updatedAt ? formatLocalTime(usage.updatedAt) : (credits && credits.updatedAt ? formatLocalTime(credits.updatedAt) : '—') }),
+                h(Row, {
+                  key: 'updated',
+                  label: t('Updated', '更新时间'),
+                  value: creditsFailed && !(usage && usage.updatedAt)
+                    ? (credits && credits.updatedAt
+                      ? t(`Last refresh failed ${formatLocalTime(credits.updatedAt)}`, `刷新失败 ${formatLocalTime(credits.updatedAt)}`)
+                      : '—')
+                    : (usage && usage.updatedAt ? formatLocalTime(usage.updatedAt) : (credits && credits.updatedAt ? formatLocalTime(credits.updatedAt) : '—')),
+                }),
               ]),
           error ? h('div', { role: 'status', style: { marginTop: 8, color: 'var(--dsw-alias-state-error-primary)', fontSize: 11, whiteSpace: 'normal' } }, error) : null)
         : null)
@@ -2370,7 +2439,7 @@ window.__ModuleLoader__.load({
     const CONCURRENCY_OPTIONS = [1, 2, 4, 8].map((value) => ({ value, label: String(value) }))
 
     function SettingsCard(props) {
-      const cliName = props.cliName || 'qoder'
+      const cliName = props.cliName || 'qodercn'
       const transportOptions = [
         { value: 'auto', label: t('Auto · HTTP first', '自动 · HTTP 优先') },
         { value: 'http', label: 'Streamable HTTP' },

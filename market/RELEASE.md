@@ -8,7 +8,7 @@
 | `dsh-llm-devin-acp.tgz` | Devin 原生或代理模式 · Native ACP or proxy |
 | `dsh-llm-dumate.tgz` | 百度搭子 · Baidu DuMate model provider |
 | `dsh-mistral-pool.tgz` | Mistral 密钥池 · Priority and weighted routing |
-| `dsh-llm-qoder-acp.tgz` | Qoder 国际版 · Qoder Intl via ACP (`qoder --acp`) |
+| `dsh-llm-qoder-acp.tgz` | Qoder 国内 + 国际 · Qoder CN / Intl via ACP (`qodercn --acp` / `qoder --acp`), session spend and remaining quota |
 | `dsh-tokenscope.tgz` | 用量日历与费用估算 · Usage calendar and local estimates |
 
 `manifest.json` records each package's version, pinned source commit and integrity. Verify the downloads with `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux) in a directory containing all six files. For a single download, compare its SHA-256 with the corresponding line.

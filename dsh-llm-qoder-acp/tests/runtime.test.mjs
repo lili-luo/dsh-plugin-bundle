@@ -159,7 +159,7 @@ after(async () => { for (const runtime of runtimes) await runtime.dispose() })
 
 const sys = { id: 'sys', role: 'system', content: [{ type: 'text', text: 'You are DSH.' }], source: { kind: 'system-prompt' } }
 const user = (id, text) => ({ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
-const assistant = (id, content) => ({ id, role: 'assistant', content, source: { kind: 'model', provider: 'qoder', model: 'auto' } })
+const assistant = (id, content, provider = 'qoder') => ({ id, role: 'assistant', content, source: { kind: 'model', provider, model: 'auto' } })
 const tool = (id, callId, text, isError) => ({ id, role: 'tool', toolCallId: callId, content: [{ type: 'text', text }], source: { kind: 'tool', callId }, ...isError ? { isError: true } : {} })
 const bash = { name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } }
 const read = { name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } }
@@ -315,6 +315,52 @@ test('a second turn on the same DSH session reuses the ACP session and only send
   assert.equal(list[1].text, 'second')
 })
 
+test('DSH session spend accumulates across model switches and history rebuilds in both realms', async () => {
+  for (const site of ['cn', 'intl']) {
+    const { adapter, runtime, prompts } = makeRuntime({ site })
+    const base = { provider: site === 'cn' ? 'qoder' : 'qoder-intl', sessionId: `credits-${site}`, model: 'auto' }
+    const firstInput = user('u1', 'CREDITS 2')
+    let history = [sys, firstInput]
+    let chunks = await collect(adapter.stream({ ...base, messages: history }))
+    assert.equal(finishOf(chunks).reason.kind, 'stop')
+    assert.equal(runtime.usage(base.sessionId).totalCredits, 2)
+    history = [...history, assistant('a1', [{ type: 'text', text: textOf(chunks) }], base.provider), user('u2', 'CREDITS 3')]
+    chunks = await collect(adapter.stream({ ...base, messages: history }))
+    assert.equal(runtime.usage(base.sessionId).totalCredits, 3, 'the same ACP cumulative sample must not be summed twice')
+    assert.equal(prompts()[0].session, prompts()[1].session)
+    history = [...history, assistant('a2', [{ type: 'text', text: textOf(chunks) }], base.provider), user('u3', 'CREDITS 1')]
+    chunks = await collect(adapter.stream({ ...base, model: 'fast', messages: history }))
+    assert.equal(finishOf(chunks).reason.kind, 'stop')
+    assert.notEqual(prompts()[1].session, prompts()[2].session)
+    assert.equal(runtime.usage(base.sessionId).totalCredits, 4, 'a new ACP session adds its own spend to the DSH total')
+    chunks = await collect(adapter.stream({ ...base, model: 'fast', messages: [sys, user('compact-u1', 'CREDITS 0.5')] }))
+    assert.equal(finishOf(chunks).reason.kind, 'stop')
+    assert.equal(runtime.usage(base.sessionId).totalCredits, 4.5, 'history rebuild preserves spend before compaction')
+  }
+})
+
+test('DSH session spend never regresses on lower or missing cumulative samples', async () => {
+  const { adapter, runtime } = makeRuntime()
+  const base = { provider: 'qoder', model: 'auto', sessionId: 'credits-highwater' }
+  let history = [sys]
+  for (const [index, text, expected] of [[1, 'CREDITS 2', 2], [2, 'CREDITS 1', 2], [3, 'CREDITS 3', 3], [4, 'NOQUOTA', 3]]) {
+    history.push(user(`credit-u${index}`, text))
+    const chunks = await collect(adapter.stream({ ...base, messages: [...history] }))
+    assert.equal(finishOf(chunks).reason.kind, 'stop')
+    assert.equal(runtime.usage(base.sessionId).totalCredits, expected)
+    history.push(assistant(`credit-a${index}`, [{ type: 'text', text: textOf(chunks) }]))
+  }
+})
+
+test('a confirmed zero session spend remains distinct from missing quota data', async () => {
+  const { adapter, runtime } = makeRuntime()
+  const base = { provider: 'qoder', model: 'auto' }
+  await collect(adapter.stream({ ...base, sessionId: 'zero-credits', messages: [sys, user('zero-u1', 'CREDITS 0')] }))
+  assert.equal(runtime.usage('zero-credits').totalCredits, 0)
+  await collect(adapter.stream({ ...base, sessionId: 'unknown-credits', messages: [sys, user('unknown-u1', 'NOQUOTA')] }))
+  assert.equal(runtime.usage('unknown-credits').totalCredits, undefined)
+})
+
 test('a tool call parks through the HTTP MCP bridge, ends the step, and resumes the same ACP turn', async () => {
   const { adapter, prompts, events } = makeRuntime()
   const base = { provider: 'qoder', model: MODEL, sessionId: 'S3', tools: [bash, read] }
@@ -354,6 +400,94 @@ test('parallel tool calls arrive as one DSH step and resume together', async () 
   assert.equal(finishOf(step2).reason.kind, 'stop')
   assert.match(textOf(step2), /RESULT\(bash\)=out-bash/)
   assert.match(textOf(step2), /RESULT\(read_file\)=out-read_file/)
+})
+
+test('a parked parent yields account capacity to a child and reacquires it before resuming', async () => {
+  const { adapter, prompts } = makeRuntime({
+    config: { maxConcurrentPerAccount: 1 }, admissionTimeoutMs: 300,
+  })
+  const input = user('u1', 'CALL read_file {"path":"a.txt"}')
+  const base = { provider: 'qoder', model: MODEL, sessionId: 'parked-parent', tools: [read] }
+  const parked = await collect(adapter.stream({ ...base, messages: [sys, input] }))
+  assert.equal(finishOf(parked).reason.kind, 'tool-calls')
+  const [call] = callsOf(parked)
+
+  const child = await collect(adapter.stream({
+    ...base, sessionId: 'parked-child', purpose: 'subagent',
+    messages: [sys, user('child-u1', 'hello from child')],
+  }))
+  assert.equal(finishOf(child).reason.kind, 'stop', 'a parent waiting on DSH tools must not consume a model execution permit')
+
+  const resumed = await collect(adapter.stream({ ...base, messages: [
+    sys, input,
+    assistant('a1', [{ type: 'tool-call', id: call.id, name: call.name, arguments: call.arguments }]),
+    tool('t1', call.id, 'child-finished'),
+  ] }))
+  assert.equal(finishOf(resumed).reason.kind, 'stop')
+  assert.equal(textOf(resumed), 'RESULT(read_file)=child-finished')
+  assert.equal(prompts().length, 2, 'resuming the parent must not start a replacement prompt')
+})
+
+test('resuming a parked turn waits for account capacity and never bypasses the execution limit', async () => {
+  const { adapter, prompts } = makeRuntime({
+    config: { maxConcurrentPerAccount: 1 }, admissionTimeoutMs: 250,
+  })
+  const input = user('u1', 'CALL read_file {"path":"a.txt"}')
+  const base = { provider: 'qoder', model: MODEL, sessionId: 'resume-bounded', tools: [read] }
+  const parked = await collect(adapter.stream({ ...base, messages: [sys, input] }))
+  const [call] = callsOf(parked)
+  const child = collect(adapter.stream({
+    ...base, sessionId: 'busy-child', messages: [sys, user('child-u1', 'SLEEP 1000')],
+  }))
+  try {
+    await waitFor(() => prompts().length === 2)
+    await assert.rejects(collect(adapter.stream({ ...base, messages: [
+      sys, input,
+      assistant('a1', [{ type: 'tool-call', id: call.id, name: call.name, arguments: call.arguments }]),
+      tool('t1', call.id, 'must-wait'),
+    ] })), error => error.code === 'MAX_SESSIONS')
+    assert.equal(prompts().length, 2, 'no extra prompt starts while the account is full')
+  } finally {
+    assert.equal(finishOf(await child).reason.kind, 'stop')
+  }
+  const after = await collect(adapter.stream({
+    ...base, sessionId: 'after-full-resume', messages: [sys, user('after-u1', 'hello')],
+  }))
+  assert.equal(finishOf(after).reason.kind, 'stop', 'failed resumption must not leak an account permit')
+})
+
+test('aborting account readmission of a parked turn does not leak capacity', async () => {
+  const { adapter, prompts } = makeRuntime({
+    config: { maxConcurrentPerAccount: 1 }, admissionTimeoutMs: 2000,
+  })
+  const input = user('u1', 'CALL read_file {"path":"a.txt"}')
+  const base = { provider: 'qoder', model: MODEL, sessionId: 'resume-abort', tools: [read] }
+  const parked = await collect(adapter.stream({ ...base, messages: [sys, input] }))
+  const [call] = callsOf(parked)
+  const child = collect(adapter.stream({
+    ...base, sessionId: 'abort-busy-child', messages: [sys, user('child-u1', 'SLEEP 500')],
+  }))
+  try {
+    await waitFor(() => prompts().length === 2)
+    const controller = new AbortController()
+    const resumed = collect(adapter.stream({ ...base, signal: controller.signal, messages: [
+      sys, input,
+      assistant('a1', [{ type: 'tool-call', id: call.id, name: call.name, arguments: call.arguments }]),
+      tool('t1', call.id, 'cancelled-result'),
+    ] }))
+    const timer = setTimeout(() => controller.abort(), 50)
+    try {
+      assert.equal(finishOf(await resumed).reason.kind, 'aborted')
+    } finally {
+      clearTimeout(timer)
+    }
+  } finally {
+    assert.equal(finishOf(await child).reason.kind, 'stop')
+  }
+  const after = await collect(adapter.stream({
+    ...base, sessionId: 'after-aborted-resume', messages: [sys, user('after-u1', 'hello')],
+  }))
+  assert.equal(finishOf(after).reason.kind, 'stop')
 })
 
 // ── MCP transports ───────────────────────────────────────────────────────
@@ -680,6 +814,26 @@ test('the per-account concurrency gate bounds simultaneous model requests', asyn
 
 // ── environments, accounts, proxies ──────────────────────────────────────
 
+test('switching models rebinds a conversation to an account that serves the new model', async () => {
+  const accounts = ['auto', 'fast'].map((model, index) => ({
+    id: `acc-${index}`, displayName: model, home: '', enabled: true, env: {},
+    contextWindow: 0, visibleModels: [model], priority: 1, weight: 1,
+  }))
+  const { adapter, runtime, prompts } = makeRuntime({ accounts, useSystemAccount: false })
+  const base = { provider: 'qoder', sessionId: 'model-rebind' }
+  const input = user('u1', 'hello')
+  const first = await collect(adapter.stream({ ...base, model: 'auto', messages: [sys, input] }))
+  assert.equal(finishOf(first).reason.kind, 'stop')
+  assert.equal(runtime.usage(base.sessionId).accountId, 'acc-0')
+  const second = await collect(adapter.stream({ ...base, model: 'fast', messages: [
+    sys, input, assistant('a1', [{ type: 'text', text: textOf(first) }]), user('u2', 'next'),
+  ] }))
+  assert.equal(finishOf(second).reason.kind, 'stop')
+  assert.equal(runtime.usage(base.sessionId).accountId, 'acc-1')
+  assert.equal(prompts().length, 2)
+  assert.notEqual(prompts()[0].env.qodercnConfigDir, prompts()[1].env.qodercnConfigDir)
+})
+
 test('declared accounts pin QODERCN_CONFIG_DIR and file storage per account', async () => {
   const homeA = mkdtempSync(join(tmpdir(), 'qoder-iso-a-'))
   const accounts = [{ id: 'acc-a', displayName: 'Work', home: homeA, enabled: true, env: { HTTPS_PROXY: 'http://127.0.0.1:7890' }, contextWindow: 0, visibleModels: [], priority: 1, weight: 1 }]
@@ -836,7 +990,12 @@ test('QoderRemote delegates to the runtime and drives headless OAuth link login 
     creditsProbe: async () => 'QoderCN Plan: Ultra\nPlan Expires At: Jan 2, 2027, 00:00:00 GMT+8\nPlan Credits Used: 100/20000\nAdd-on Credits Used: 0/300\nOrg Resource Package: N/A\n',
   })
   await runtime.warmup()
-  const self = { options: { runtime, settingsNs: 'llm-qoder-acp' }, ctx: { get: () => undefined } }
+  const persisted = []
+  const settings = { writable: true, update: async (namespace, patch) => persisted.push({ namespace, patch }) }
+  const self = {
+    options: { runtime, settingsNs: 'llm-qoder-acp' },
+    ctx: { get: name => name === 'settings' ? settings : undefined },
+  }
   const remote = {
     status: () => QoderRemote.prototype.status.call(self),
     usage: request => QoderRemote.prototype.usage.call(self, request),
@@ -865,6 +1024,9 @@ test('QoderRemote delegates to the runtime and drives headless OAuth link login 
   assert.equal(configured.defaultEffort, 'max')
   assert.equal(configured.configuredContextWindow, 128_000)
   assert.equal(configured.contextWindow, 128_000)
+  assert.equal(persisted.length, 1)
+  assert.equal(persisted[0].namespace, 'llm-qoder-acp')
+  assert.equal(persisted[0].patch.mcpTransport, 'stdio')
 
   const refreshed = await remote.refreshAccount({ accountId: 'acc-a' })
   assert.equal(refreshed.accounts[0].id, 'acc-a')
@@ -920,6 +1082,124 @@ test('QoderRemote delegates to the runtime and drives headless OAuth link login 
   assert.equal(creditsSnap.planName, 'Ultra')
   assert.equal(creditsSnap.remaining, 20200)
   assert.equal(creditsSnap.groups.length, 2)
+})
+
+test('remote configuration leaves runtime state unchanged when persistence fails', async () => {
+  const { runtime } = makeRuntime()
+  const before = runtime.status()
+  const settings = { writable: true, update: async () => { throw new Error('settings write conflict') } }
+  const self = {
+    options: { runtime, settingsNs: 'llm-qoder-acp' },
+    ctx: { get: name => name === 'settings' ? settings : undefined },
+  }
+  await assert.rejects(QoderRemote.prototype.configure.call(self, {
+    visibleModels: ['fast'], maxConcurrentPerAccount: 4,
+    accounts: [{ id: '', displayName: 'new account', home: '', enabled: true, env: {}, contextWindow: 0, visibleModels: [] }],
+  }), /settings write conflict/)
+  const after = runtime.status()
+  assert.deepEqual(after.visibleModels, before.visibleModels)
+  assert.equal(after.maxConcurrentPerAccount, before.maxConcurrentPerAccount)
+  assert.deepEqual(after.accounts.map(account => account.id), before.accounts.map(account => account.id))
+})
+
+test('remote configuration persists normalized account IDs before applying live changes', async () => {
+  const { runtime } = makeRuntime()
+  const before = runtime.status().accounts.map(account => account.id)
+  const writes = []
+  const settings = { writable: true, update: async (namespace, patch) => {
+    assert.deepEqual(runtime.status().accounts.map(account => account.id), before, 'persistence must precede runtime mutation')
+    writes.push({ namespace, patch })
+  } }
+  const self = {
+    options: { runtime, settingsNs: 'llm-qoder-acp' },
+    ctx: { get: name => name === 'settings' ? settings : undefined },
+  }
+  const after = await QoderRemote.prototype.configure.call(self, {
+    accounts: [{ id: '', displayName: '  example  ', home: '', enabled: true, env: {}, contextWindow: 0, visibleModels: [] }],
+  })
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].namespace, 'llm-qoder-acp')
+  const stored = writes[0].patch.accounts[0]
+  assert.ok(stored.id.length > 0)
+  assert.equal(stored.displayName, 'example')
+  assert.equal(stored.home, '', 'normalization must not pin a derived account home')
+  const account = after.accounts.find(entry => !entry.system)
+  assert.equal(account.id, stored.id)
+  assert.equal(account.label, stored.displayName)
+})
+
+test('remote configuration rejects unavailable settings without applying live changes', async () => {
+  const { runtime } = makeRuntime()
+  const before = runtime.status().maxConcurrentPerAccount
+  for (const settings of [undefined, { writable: false, update: async () => {} }, { writable: true }]) {
+    const self = {
+      options: { runtime, settingsNs: 'llm-qoder-acp' },
+      ctx: { get: name => name === 'settings' ? settings : undefined },
+    }
+    await assert.rejects(QoderRemote.prototype.configure.call(self, { maxConcurrentPerAccount: 4 }), /not writable/)
+    assert.equal(runtime.status().maxConcurrentPerAccount, before)
+    assert.equal((await QoderRemote.prototype.configure.call(self, {})).maxConcurrentPerAccount, before)
+  }
+})
+
+const customDefault = { id: 'default', displayName: 'Custom', home: '', enabled: true, env: {}, contextWindow: 0, visibleModels: [] }
+
+test('remote configuration rejects the reserved account conflict before persistence', async () => {
+  const { runtime } = makeRuntime()
+  const before = runtime.status()
+  const writes = []
+  const self = {
+    options: { runtime, settingsNs: 'llm-qoder-acp' },
+    ctx: { get: name => name === 'settings' ? { writable: true, update: async (...args) => writes.push(args) } : undefined },
+  }
+  await assert.rejects(QoderRemote.prototype.configure.call(self, {
+    accounts: [customDefault], visibleModels: ['fast'], maxConcurrentPerAccount: 4,
+  }), /duplicate account id.*default/)
+  assert.equal(writes.length, 0)
+  const after = runtime.status()
+  assert.deepEqual(after.visibleModels, before.visibleModels)
+  assert.equal(after.maxConcurrentPerAccount, before.maxConcurrentPerAccount)
+  assert.deepEqual(after.accounts.map(account => account.id), before.accounts.map(account => account.id))
+})
+
+test('enabling the system account validates conflicts with existing custom accounts before persistence', async () => {
+  const { runtime } = makeRuntime({ accounts: [customDefault], useSystemAccount: false })
+  let writes = 0
+  const self = {
+    options: { runtime, settingsNs: 'llm-qoder-acp' },
+    ctx: { get: name => name === 'settings' ? { writable: true, update: async () => { writes++ } } : undefined },
+  }
+  await assert.rejects(QoderRemote.prototype.configure.call(self, { useSystemAccount: true }), /duplicate account id.*default/)
+  assert.equal(writes, 0)
+  assert.equal(runtime.status().accounts.length, 1)
+  assert.equal(runtime.status().accounts[0].system, false)
+})
+
+test('failed runtime layout validation does not commit any overrides', () => {
+  const { runtime } = makeRuntime()
+  const before = runtime.status()
+  assert.throws(() => runtime.configure({
+    accounts: [customDefault], visibleModels: ['fast'], maxConcurrentPerAccount: 4,
+  }), /duplicate account id.*default/)
+  const after = runtime.status()
+  assert.deepEqual(after.visibleModels, before.visibleModels)
+  assert.equal(after.maxConcurrentPerAccount, before.maxConcurrentPerAccount)
+  assert.deepEqual(after.accounts.map(account => account.id), before.accounts.map(account => account.id))
+  assert.doesNotThrow(() => runtime.configure({ useSystemAccount: true }))
+})
+
+test('a custom default account remains valid when the system account is disabled', async () => {
+  const { runtime } = makeRuntime()
+  const writes = []
+  const self = {
+    options: { runtime, settingsNs: 'llm-qoder-acp' },
+    ctx: { get: name => name === 'settings' ? { writable: true, update: async (...args) => writes.push(args) } : undefined },
+  }
+  const after = await QoderRemote.prototype.configure.call(self, { accounts: [customDefault], useSystemAccount: false })
+  assert.equal(writes.length, 1)
+  assert.equal(after.accounts.length, 1)
+  assert.equal(after.accounts[0].id, 'default')
+  assert.equal(after.accounts[0].system, false)
 })
 
 test('the intl remote beginLogin emits a qoder.com authorization URL with QODER_CONFIG_DIR isolation', async () => {

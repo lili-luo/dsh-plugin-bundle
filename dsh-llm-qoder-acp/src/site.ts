@@ -6,7 +6,7 @@
  * @module dsh-llm-qoder-acp/site
  */
 
-/** Site ids the plugin supports. `intl` is the default provider. */
+/** Site ids the plugin mounts. `cn` is the default provider. */
 export const SITES = ['cn', 'intl'] as const
 /** One Qoder login realm. */
 export type QoderSite = typeof SITES[number]

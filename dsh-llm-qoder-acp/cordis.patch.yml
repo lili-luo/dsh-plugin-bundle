@@ -1,7 +1,11 @@
+# Bundle layer: mount the China (`qoder`, driving `qodercn --acp`) and
+# international (`qoder-intl`, driving `qoder --acp`) Qoder providers beside
+# the existing providers. Both sites use separate CLIs and config directories
+# (`~/.qoder-cn` vs `~/.qoder`), so logins, credits, and rate limits stay apart.
 # Required host services: llm and subprocess (named inject export in lib/index.js).
-# Mounts Qoder International (`qoder-intl`, driving `qoder --acp`) with its
-# own CLI login (`~/.qoder`) and isolated per-account config directories.
 - insert:
+    - id: llm-qoder-acp
+      name: dsh-llm-qoder-acp
     - id: llm-qoder-intl-acp
       name: dsh-llm-qoder-acp
       config:

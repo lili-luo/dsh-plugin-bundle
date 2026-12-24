@@ -6,6 +6,7 @@
  */
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { asEffort, asMcpTransport } from "./config.js";
+import { buildLayouts } from "./acp-account-pool.js";
 /** Package name used for Typert descriptor identities. */
 export const PACKAGE_NAME = 'dsh-llm-qoder-acp';
 /** Cordis service key and wire namespace. */
@@ -297,6 +298,35 @@ export function invocationsFor(serviceName) {
         namespace: serviceName,
     }));
 }
+/**
+ * Normalize declared pool accounts and assign auto keys without touching the
+ * live runtime: the same `buildLayouts` rules used by `QoderRuntime` (remark and
+ * declared-home trim, positive context window, priority/weight bounds, model
+ * list dedupe, auto `acc-N` keys skipping declared and on-disk directories).
+ * Throws on malformed or duplicate ids before persistence or runtime changes.
+ * @param accounts - parsed account profiles from the configure request.
+ * @param configDir - runtime config root (`runtime.status().configDir`).
+ * @returns account profiles in declared order, ready to persist and apply.
+ */
+export function normalizePoolAccountsForPersistence(accounts, configDir) {
+    const layouts = buildLayouts({
+        home: configDir,
+        accounts,
+        useSystemAccount: false,
+        configSubdir: 'qoder',
+    });
+    return layouts.map(layout => ({
+        id: layout.id,
+        displayName: layout.label,
+        home: layout.declaredHome,
+        enabled: layout.enabled,
+        env: { ...layout.env },
+        contextWindow: layout.contextWindow,
+        visibleModels: [...layout.visibleModels],
+        priority: layout.priority,
+        weight: layout.weight,
+    }));
+}
 /** Remote facade over the Qoder runtime. */
 export class QoderRemote extends TypertRemoteService {
     options;
@@ -350,29 +380,27 @@ export class QoderRemote extends TypertRemoteService {
     async refreshAccount(request) {
         return this.options.runtime.refreshAccount(parseAccountRequest(request).accountId);
     }
-    /** Apply live settings and persist them into profile settings when writable. */
+    /**
+     * Persist live settings first and apply them to the runtime only after the
+     * profile write succeeds, so a refused or failed write never mutates runtime
+     * state. Pool accounts are normalized and assigned persistent auto ids before
+     * persistence; invalid or duplicate ids fail before either step.
+     */
     async configure(request) {
         const patch = parseConfigureRequest(request);
-        const status = this.options.runtime.configure(patch);
-        const settings = this.ctx.get('settings');
-        if (settings?.writable === true && typeof settings.update === 'function') {
-            const stored = { ...patch };
-            if (patch.accounts !== undefined) {
-                stored.accounts = status.accounts.filter(account => !account.system).map(account => ({
-                    id: account.id,
-                    displayName: account.label,
-                    home: account.home,
-                    enabled: account.enabled,
-                    env: { ...account.env },
-                    contextWindow: account.contextWindow,
-                    visibleModels: [...account.visibleModels],
-                    priority: account.priority,
-                    weight: account.weight,
-                }));
+        const stored = { ...patch };
+        if (patch.accounts !== undefined) {
+            stored.accounts = normalizePoolAccountsForPersistence(patch.accounts, this.options.runtime.status().configDir);
+        }
+        if (Object.keys(stored).length > 0) {
+            const settings = this.ctx.get('settings');
+            if (settings?.writable !== true || typeof settings.update !== 'function') {
+                throw new Error(`Settings "${this.options.settingsNs}" are not writable; configuration was not applied`);
             }
+            this.options.runtime.validateConfiguration(stored);
             await settings.update(this.options.settingsNs, { ...stored });
         }
-        return status;
+        return this.options.runtime.configure(stored);
     }
 }
 /** Services whose descriptors are currently published as one package contribution. */

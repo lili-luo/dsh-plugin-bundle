@@ -5,7 +5,7 @@
  * cross between `qodercn` (`~/.qoder-cn`) and `qoder` (`~/.qoder`).
  * @module dsh-llm-qoder-acp/site
  */
-/** Site ids the plugin supports. `intl` is the default provider. */
+/** Site ids the plugin mounts. `cn` is the default provider. */
 export const SITES = ['cn', 'intl'];
 /** Official Qoder site profiles (`@qodercn-ai/qoderclicn` vs `@qoder-ai/qodercli`). */
 export const SITE_PROFILES = {

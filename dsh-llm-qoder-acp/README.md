@@ -1,28 +1,28 @@
 # dsh-llm-qoder-acp
 
-Qoder International（`qoder-intl`）模型提供方插件，通过官方 `qoder --acp` 把本机 Qoder 国际版接入 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness)。模型出现在输入框的模型选择器里，与 DeepSeek、GLM 等直连 provider 同级使用；**零反代、零中转地址**：文件读写、终端命令、权限审批、沙箱、子代理与上下文压缩全部由 DSH 负责，模型推理与登录鉴权直接在本机官方 Qoder CLI 内完成。
+把本机官方 Qoder CLI 接入为 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 的一级模型 provider。一个插件同时挂载**国内站（`qoder`，驱动 `qodercn --acp`）**与**国际站（`qoder-intl`，驱动 `qoder --acp`）**两个独立 provider：模型出现在模型选择器里，与 DeepSeek、GLM 等直连 provider 同级使用；**零反代、零中转地址**：文件读写、终端命令、权限审批、沙箱、子代理与上下文压缩全部由 DSH 负责，模型推理与登录鉴权直接在本机官方 Qoder CLI 内完成。
 
 仓库地址：[lili-luo/dsh-plugin-bundle](https://github.com/lili-luo/dsh-plugin-bundle)（本目录：`dsh-llm-qoder-acp`）。
 
-![Qoder Intl settings](https://raw.githubusercontent.com/lili-luo/dsh-plugin-bundle/main/market/shots/dsh-llm-qoder-acp.png)
+![Qoder settings](https://raw.githubusercontent.com/lili-luo/dsh-plugin-bundle/main/market/shots/dsh-llm-qoder-acp.png)
 
 ## 使用前请先看
 
 **宿主依赖 / Host requirements**：`llm`、`subprocess`。插件只在宿主入口声明 `export const inject = ['llm', 'subprocess']`（补丁不再重复写 `inject`），兼容 DSH `0.2.x`（`>=0.2.0-rc.1`）、`0.3.x`（`>=0.3.0-rc.3`）以及前端 `remote:<service>` / `remote.<service>` 两种远程服务解析方式。
 
-插件会在本机启动并调用官方 **Qoder International CLI**（`qoder`）的三种能力：
+插件会在本机分别启动并调用官方国内版与国际版 **Qoder CLI**（`qodercn` / `qoder`）的能力：
 
-- `qoder --acp`：ACP v1 会话与模型推理；
-- `qoder login`：无头设备授权登录，生成浏览器授权链接；
-- `qoder` 交互式会话内的 `/usage` 斜杠命令（经本机 PTY 只读查询套餐积分与到期时间）与 `qoder status`（读取账号邮箱等非敏感身份信息，**绝不读取或回传 token**）。
+- `qodercn --acp` / `qoder --acp`：ACP v1 会话与模型推理；
+- `qodercn login` / `qoder login`：无头设备授权登录，生成浏览器授权链接；
+- 交互式会话内的 `/usage` 斜杠命令（经本机 PTY 只读查询套餐积分与到期时间）与 `qodercn status` / `qoder status`（读取账号邮箱等非敏感身份信息，**绝不读取或回传 token**）。
 
-需要自行准备官方 Qoder CLI 与可用账号。账号与配额查询可能读取该账号在 `~/.qoder`（或隔离的 `QODER_CONFIG_DIR`）下的本地登录凭据，续期与授权均由官方 CLI 处理。登录态、配额与积分数据仅在本地 DSH 与官方服务之间流转。
+需要自行准备官方 Qoder CLI 与可用账号。如只需单一站点，可在 `cordis.patch.yml` 中只保留对应实例。国内站账号与配额查询读取 `~/.qoder-cn`（或隔离的 `QODERCN_CONFIG_DIR`）下的本地登录凭据，国际站读取 `~/.qoder`（或隔离的 `QODER_CONFIG_DIR`）；续期与授权均由官方 CLI 处理，两边的登录态、配额与积分互不借用，仅在本地 DSH 与对应官方服务之间流转。
 
 > **代理提醒（`socks5h://`）**：Qoder CLI 的 HTTP 客户端不支持 `socks5h://` scheme。插件在启动前检测到 `socks5h://` 会直接拒绝并提示改用 `http://` 或 `https://` 代理地址（例如把 Clash/Mihomo 混合端口写成 `http://127.0.0.1:7890`）。子进程会自动注入 `NO_PROXY=127.0.0.1,localhost`，避免本地回环 MCP 工具桥被代理劫持。
 
 ## 安装
 
-前提：Node.js `>=22.19`，已安装 Qoder 国际版 CLI（`npm i -g @qoder-ai/qodercli` 或 [qoder.com](https://qoder.com) 官方安装器，提供 `qoder` 命令）。
+前提：Node.js `>=22.19`。国内站安装 Qoder CN CLI（`npm i -g @qodercn-ai/qoderclicn`，提供 `qodercn` 命令）；国际站安装 Qoder International CLI（`npm i -g @qoder-ai/qodercli` 或 [qoder.com](https://qoder.com) 官方安装器，提供 `qoder` 命令）。两个站点可同时安装使用。
 
 ### 方式一：DSH 插件市场索引（推荐）
 
@@ -34,7 +34,7 @@ Qoder International（`qoder-intl`）模型提供方插件，通过官方 `qoder
 https://github.com/lili-luo/dsh-plugin-bundle
 ```
 
-在列表中找到 **Qoder Intl Model Provider (ACP)**（作者 `lili-luo`，目录 `dsh-llm-qoder-acp`）一键安装并更新。
+在列表中找到 **Qoder Model Provider (ACP)** / **Qoder 模型接入（ACP）**（作者 `lili-luo`，目录 `dsh-llm-qoder-acp`）一键安装并更新。
 
 ### 方式二：命令行按子目录安装
 
@@ -52,24 +52,26 @@ npm run build
 dsh plugin --profile web add "$(pwd)"
 ```
 
-安装后重启 Web，在 **设置 → Qoder Intl** 的账号卡片点击 **登录**，会生成 `https://qoder.com/device/selectAccounts?...` 官方授权链接——复制到任意设备的浏览器打开确认即可完成登录（本机桌面与无图形界面 VPS 通用）。也可使用 `QODER_PERSONAL_ACCESS_TOKEN` 或 `QODER_SERVICE_ACCOUNT_KEY` 环境变量认证（二者互斥，请勿把密钥提交进任何仓库或配置补丁）。
+安装后重启 Web，模型选择器会出现 **Qoder**（国内）与 **Qoder Intl**（国际）两个分组。在 **设置 → Qoder / Qoder Intl** 对应卡片的账号面板点击 **登录**，会分别生成 `https://qoder.cn/device/selectAccounts?...` 或 `https://qoder.com/device/selectAccounts?...` 官方授权链接——复制到任意设备的浏览器打开确认即可完成登录（本机桌面与无图形界面 VPS 通用）。也可分别使用 `QODERCN_PERSONAL_ACCESS_TOKEN` / `QODERCN_SERVICE_ACCOUNT_KEY`（国内）或 `QODER_PERSONAL_ACCESS_TOKEN` / `QODER_SERVICE_ACCOUNT_KEY`（国际）环境变量认证（同一站点 PAT 与 SAK 互斥，请勿把密钥提交进任何仓库或配置补丁）。
 
 ## 实例与站点参数
 
-`cordis.patch.yml` 只挂载一个国际版实例（`id: llm-qoder-intl-acp`）：
+`cordis.patch.yml` 同时挂载两个独立实例（国内默认 `llm-qoder-acp`，国际 `llm-qoder-intl-acp` 显式指定 `site: intl` / `provider: qoder-intl` / `displayName: Qoder Intl`）。每个实例拥有各自的运行时、模型目录缓存、进程池、并发闸门、账号池与冷却台账：
 
-| 项 | 值 |
-|---|---|
-| provider（路由 id） | `qoder-intl` |
-| 显示名 | `Qoder Intl` |
-| Typert 服务 | `qoderIntlAcp`（浏览器端 10 个直连方法） |
-| CLI 二进制 | `qoder`（回退 `qodercli`） |
-| 设备授权登录域名 | `https://qoder.com/device/selectAccounts` |
-| 默认登录态目录 | `~/.qoder`（环境变量 `QODER_CONFIG_DIR`） |
-| 强制文件凭据存储 | `QODER_FORCE_FILE_STORAGE=true`（沙箱账号隔离必需） |
-| 凭证环境变量（互斥） | `QODER_PERSONAL_ACCESS_TOKEN` / `QODER_SERVICE_ACCOUNT_KEY` |
-| 工具命名空间（`_meta`） | `qoder` |
-| 本地缓存根目录 | `$DSH_HOME/storages/qoder-intl-acp` |
+| 项 | 国内站 | 国际站 |
+|---|---|---|
+| 实例 id / 设置卡 key | `llm-qoder-acp` | `llm-qoder-intl-acp` |
+| 设置页 section id / UsagePill id | `qoder-acp` / `qoder-acp-usage` | `qoder-intl-acp` / `qoder-intl-acp-usage` |
+| provider（路由 id） | `qoder` | `qoder-intl` |
+| 显示名（设置卡顺序 order） | `Qoder`（45） | `Qoder Intl`（46） |
+| Typert 服务（各 10 个直连方法） | `qoderAcp` | `qoderIntlAcp` |
+| CLI 二进制 | `qodercn`（回退 `qoderclicn`） | `qoder`（回退 `qodercli`） |
+| 设备授权登录域名 | `https://qoder.cn/device/selectAccounts` | `https://qoder.com/device/selectAccounts` |
+| 默认登录态目录（隔离变量） | `~/.qoder-cn`（`QODERCN_CONFIG_DIR`） | `~/.qoder`（`QODER_CONFIG_DIR`） |
+| 强制文件凭据存储 | `QODERCN_FORCE_FILE_STORAGE=true` | `QODER_FORCE_FILE_STORAGE=true` |
+| 凭证环境变量（互斥） | `QODERCN_PERSONAL_ACCESS_TOKEN` / `QODERCN_SERVICE_ACCOUNT_KEY` | `QODER_PERSONAL_ACCESS_TOKEN` / `QODER_SERVICE_ACCOUNT_KEY` |
+| 工具命名空间（`_meta`） | `qodercn` | `qoder` |
+| 本地缓存根目录 | `$DSH_HOME/storages/qoder-acp` | `$DSH_HOME/storages/qoder-intl-acp` |
 
 ## 核心能力
 
@@ -78,7 +80,7 @@ dsh plugin --profile web add "$(pwd)"
 CLI 以固定参数启动，内置文件/终端工具被关闭，DSH 工具经每会话独立的 loopback MCP 暴露为 `mcp__<server>__<name>`（server 名为随机 `dsh_<16 hex>`）：
 
 ```text
-qoder --acp --strict-mcp-config --allowed-mcp-server-names <server> \
+<qodercn 或 qoder> --acp --strict-mcp-config --allowed-mcp-server-names <server> \
   --setting-sources local --disable-builtin-skills \
   --settings '{"autoMemoryEnabled":false,"autoMemoryUserScopeEnabled":false,"mcp":{"lazyLoad":false}}' \
   --allowed-tools 'mcp__<server>__*' --system-prompt '<bridge prompt>' --tools ''
@@ -102,36 +104,41 @@ qoder --acp --strict-mcp-config --allowed-mcp-server-names <server> \
 ### 3. 模型倍率徽标与 `/usage` 剩余额度
 
 - **模型倍率徽标**：解析模型描述或 `_meta.credits` 中的积分倍率（如 `0.00x` → `Free` 绿色、`0.3x` 中性、`1x` 信息色、`4x`/`8x` 警示色），通过 DSH 原生 `LlmModelBadge` 直接显示在模型选择器条目旁；支持 `low/medium/high/max` 思考档位映射与写后读回自检（读回不一致抛 `INVALID_MODEL_CONFIG`，绝不带错配置生成）。
-- **输入框右侧 UsagePill（`qoder-intl-acp-usage`）**：仅在当前选中 `qoder-intl` 模型时显示，展示账号剩余积分、上下文占用进度条（`已用/窗口 ctx`）、缓存命中以及「排队中」徽标；点击展开 Popover 查看套餐名称、套餐/附加包/团队包积分分组进度条、到期时间、本会话消耗积分与模型信息。
+- **输入框右侧 UsagePill（`qoder-acp-usage` / `qoder-intl-acp-usage`）**：仅在当前会话选中对应 provider（`qoder` 或 `qoder-intl`）时显示，触发条展示 `Qoder[/ Qoder Intl] · 本会话 <消耗> 积分`（0 消耗明确显示 0，未知显示 `—`）+ 账号剩余额度比例进度条（`remaining / total`，无总额时取有效分组总额，剩余比例 ≤10% 红、≤25% 黄，未知总额不画条）以及「排队中」徽标；上下文占用不再重复显示在药丸触发条上。点击展开双段 Popover 查看账号邮箱、剩余积分与套餐徽标、套餐/附加包/团队包分组进度条、到期时间、刷新按钮，以及状态、模型、上下文占比、缓存命中、本会话消耗积分与更新时间；title 悬浮提示汇总排队、剩余积分、剩余比例、本会话消耗与上下文占比。
 - **设置页额度摘要**：顶部卡片直接显示剩余额度并支持展开明细，账号面板每行也有独立「额度」按钮。
 - **额度读取口径**：账号剩余积分、套餐与到期时间通过后台 POSIX PTY 驱动官方 CLI `/usage` 读取（2 分钟内存+磁盘缓存、单飞去重；Windows 无 PTY `/usage` 时仍正常显示会话内积分消耗与上下文占用）。
+- **本会话消耗口径**：按 DSH 主会话累计已观测积分，同一 ACP 会话只记录累计值的正增量；切模型、账号或重放历史导致 ACP 重建时继续累加，低值或缺失样本不会扣减。暂不合并独立子代理费用，也不跨宿主重启持久化账本。额度刷新失败但保留旧余额时显示「上次额度 / 上次结果」，失败时间不冒充成功更新时间。
 
 ### 4. 本机与无头 VPS 通用的授权链接登录
 
-- 点击账号「登录」后，`beginLogin` 在后台以无头模式启动官方 `qoder login`（隔离账号自动带上该账号的 `QODER_CONFIG_DIR`），只把可点击的授权链接返回给前端，不依赖本地弹出浏览器。
+- 点击账号「登录」后，`beginLogin` 在后台以无头模式启动官方 `qodercn login` 或 `qoder login`（隔离账号自动带上该账号的 `QODERCN_CONFIG_DIR` / `QODER_CONFIG_DIR`），只把可点击的授权链接返回给前端，不依赖本地弹出浏览器。
 - 在任意浏览器确认授权后，点击「检测登录」由 `pollLogin` 轮询完成状态、自动关闭登录面板并拉取最新模型目录；支持取消与过期后重新生成链接。
 
 ### 5. `QODER_CONFIG_DIR` 多账号隔离与 10605 防风控护栏
 
-- **多账号隔离**：`accounts` 中每个隔离账号的 `home` 作为独立的 `QODER_CONFIG_DIR` 传入子进程，配合 `QODER_FORCE_FILE_STORAGE=true` 将登录凭据写入各自目录，互不覆盖。支持 `priority`（1..999）与 `weight`（1..100）调度、`visibleModels` 按账号收敛可用模型、`useSystemAccount` 保留本机默认 `~/.qoder` 账号。
+- **多账号隔离**：`accounts` 中每个隔离账号的 `home` 作为独立的 `QODERCN_CONFIG_DIR`（国内）或 `QODER_CONFIG_DIR`（国际）传入子进程，配合 `QODER*_FORCE_FILE_STORAGE=true` 将登录凭据写入各自目录，互不覆盖。支持 `priority`（1..999）与 `weight`（1..100）调度、`visibleModels` 按账号收敛可用模型、`useSystemAccount` 保留本机默认 `~/.qoder-cn` / `~/.qoder` 账号。
 - **为什么谨慎多开**：Qoder 的 **`10605` / `p4` 排队风控与设备硬件指纹和出口 IP 绑定**，同一台机器上的多个 `QODER_CONFIG_DIR` 账号共享 `machine_id` 与 IP。单号正常使用不受影响，高频并发与频繁跨号重试容易触发排队甚至级联风控。
 - **保守护栏默认值**：
   - 单账号并发上限 `maxConcurrentPerAccount = 2`（设置页可选 `1/2/4/8`）；
   - `10605` / `queue_failed` / `p4` / `model_queued` 识别为 `RATE_LIMIT` 并带 `isQueueLimit=true` 与 **10 分钟长冷却**（`providerRetryAfterMs = 600000`），**绝不**在 10605 时自动切换账号重放请求；
   - 普通限流（如 429）的自动换号 `rotateOnRateLimit` 默认 `false`，仅手动开启后、且本轮尚未产出任何内容块时才对非 10605 限流透明切换账号；
   - 会话进程模型为 process-per-session（主对话、子代理独立进程互不干扰），主会话空闲 8 分钟、子代理空闲 45 秒自动回收，插件启动与退出时自动清理孤儿 `--acp` / stdio 桥进程。
+- **并发名额、模型切换与配置写入稳定性**：
+  - **工具停泊不占模型执行名额**：完整发出 `finish(tool-calls)` 后释放本轮账号并发许可，子代理等其它会话可使用该名额；工具结果回填前按同一账号重新准入，真实生成阶段仍遵守 `maxConcurrentPerAccount`，超时或取消不会绕过限制或泄漏名额。
+  - **模型切换重新选账号**：已绑定账号不允许新模型时，按原账号池策略重新选择可服务该模型的账号，避免同一会话反复报 `UNKNOWN_MODEL`。
+  - **设置先校验、先落盘再生效**：写入前按合并后的有效配置校验账号布局（包括系统账号 `default` 冲突），成功落盘后才更新运行时；新账号自动 id 与规范化字段在落盘前确定；校验失败、写入失败或设置不可写时保留原运行时状态不变。
 
 ## 配置项
 
-所有 `volatile` 字段（`contextWindow`、`defaultEffort`、`mcpTransport`、`maxConcurrentPerAccount`、`visibleModels`、`accounts`、`systemProfile`、`rotateOnRateLimit`）均可在设置页实时修改并落盘到 profile patch，无需重启插件。
+所有 `volatile` 字段（`contextWindow`、`defaultEffort`、`mcpTransport`、`maxConcurrentPerAccount`、`visibleModels`、`accounts`、`systemProfile`、`rotateOnRateLimit`）均可在设置页实时修改：先校验并写入 profile patch，落盘成功后应用到运行时，无需重启插件。
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
-| `site` | `intl` | 登录区（默认 `intl` 驱动 `qoder`；底层保留 `cn` 枚举以复用双区协议兼容代码） |
-| `provider` | `qoder-intl` | 路由 id |
-| `displayName` | `Qoder Intl` | 模型选择器与设置卡片标题 |
-| `command` | `""` | `qoder` 可执行文件绝对路径；空则自动探测 entry shim、`PATH` 与常见安装目录（Windows 支持 `.cmd`） |
-| `configDir` | `""` | DSH 侧工作区与模型目录缓存根；空则 `$DSH_HOME/storages/qoder-intl-acp` |
+| `site` | `cn` | 登录区：`cn` 驱动 `qodercn`，`intl` 驱动 `qoder`（国际实例在 patch 中显式写 `intl`） |
+| `provider` | `qoder` | 路由 id（国际实例在 patch 中写 `qoder-intl`） |
+| `displayName` | `Qoder` | 模型选择器与设置卡片标题（国际实例写 `Qoder Intl`） |
+| `command` | `""` | `qodercn` 或 `qoder` 可执行文件绝对路径；空则按当前站点自动探测 entry shim、`PATH` 与常见安装目录（Windows 支持 `.cmd`） |
+| `configDir` | `""` | DSH 侧工作区与模型目录缓存根；空则 `$DSH_HOME/storages/qoder-acp`（国际为 `qoder-intl-acp`） |
 | `extraEnv` | `{}` | 额外子进程环境变量（不得同时设置 PAT 与 SAK；拒绝 `socks5h://`） |
 | `contextWindow` | `0` | 全局上下文窗口覆盖；`0` 使用各模型目录窗口 |
 | `defaultEffort` | `high` | 默认思考档位：`low` / `medium` / `high` / `max` |
@@ -146,15 +153,15 @@ qoder --acp --strict-mcp-config --allowed-mcp-server-names <server> \
 | `warmup` | `true` | 插件加载时预热探测模型目录 |
 | `hiddenModels` / `visibleModels` | `[]` | 隐藏列表（支持 `*` 后缀前缀）与允许清单，`hiddenModels` 优先 |
 | `accounts` | `[]` | 隔离账号池列表（`id`/`displayName`/`home`/`env`/`priority`/`weight` 等） |
-| `useSystemAccount` | `true` | 是否复用本机 `~/.qoder` 登录态作为默认账号 |
+| `useSystemAccount` | `true` | 是否复用本机默认登录目录（`~/.qoder-cn` 或 `~/.qoder`）作为系统账号 |
 | `systemProfile` | `{...}` | 本机默认账号的环境、上下文窗口、可见模型、优先级与权重 |
 | `rotateOnRateLimit` | `false` | 非 10605 限流是否自动切换下一账号（默认关闭防风控） |
 
 ## 兼容性与限制
 
-- **DSH 版本**：`>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0`。早期 DSH 0.2 无 `LlmError.fromFailure` 时自动回退构造函数；前端优先读取 `remote:qoderIntlAcp`，缺失目标方法时回退 `remote.qoderIntlAcp`。
+- **DSH 版本**：`>=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0`。早期 DSH 0.2 无 `LlmError.fromFailure` 时自动回退构造函数；前端对 `qoderAcp` 与 `qoderIntlAcp` 均优先读取 `remote:<service>`，缺失目标方法时回退 `remote.<service>`。
 - **无采样参数通道**：ACP 不传 `temperature`、`maxTokens` 等参数；权限一旦拒绝即终止该轮回合（`--allowed-tools` 预授权使正常调用不触发权限请求）。
-- **上下文窗口与历史重放**：底层始终静默向 `qoder --acp` 传入 `--context-window 1000000` 并默认开启 `QODER_EXPOSE_TOKEN_USAGE=1` 解锁真实 token 与缓存命中计数（Qoder 1.2.4 下支持 1M 的 19 款模型保持百万上下文，仅 `Efficient` 上限 200K）；同时可在输入框模型菜单的「上下文」行实时选择 DSH 档位（`自动 (1M)` / `900K` / `512K` / `256K`），控制上下文占用显示与自动压缩阈值；历史改写/压缩重放预算 1.5 MiB（硬上限 2 MiB），超限显式报错。
+- **上下文窗口与历史重放**：底层始终静默向 `qodercn` / `qoder` 的 `--acp` 进程传入 `--context-window 1000000` 并默认开启 `QODER_EXPOSE_TOKEN_USAGE=1` 解锁真实 token 与缓存命中计数（Qoder 1.2.4 下支持 1M 的 19 款模型保持百万上下文，仅 `Efficient` 上限 200K）；同时可在输入框模型菜单的「上下文」行实时选择 DSH 档位（`自动 (1M)` / `900K` / `512K` / `256K`），控制上下文占用显示与自动压缩阈值；历史改写/压缩重放预算 1.5 MiB（硬上限 2 MiB），超限显式报错。
 - **协议演进**：六层参数与 `_meta` 形状按 Qoder CLI 1.2.x 实测整理，上游变更时可运行 `node tests/probe-real-qoder.mjs` 手动复验。
 
 ## 开发

@@ -12,9 +12,9 @@ export const EFFORTS = ['low', 'medium', 'high', 'max'];
 export const MCP_TRANSPORTS = ['auto', 'http', 'stdio'];
 /** Configuration schema. */
 export const Config = z.object({
-    site: z.union(SITES).default('intl'),
-    provider: z.string().default('qoder-intl'),
-    displayName: z.string().default('Qoder Intl'),
+    site: z.union(SITES).default('cn'),
+    provider: z.string().default('qoder'),
+    displayName: z.string().default('Qoder'),
     command: z.string().default(''),
     configDir: z.string().default(''),
     extraEnv: z.dict(z.string(), z.string()).default({}),

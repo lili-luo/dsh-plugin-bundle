@@ -1,13 +1,14 @@
 {
   "name": "dsh-llm-qoder-acp",
-  "version": "0.1.3",
-  "description": "Qoder International (qoder-intl) primary model provider for DeepSeek Harness driving the official `qoder --acp` CLI over ACP v1, with a loopback HTTP/stdio MCP bridge for DSH-owned tools, model credit-multiplier badges and `/usage` quota pill, headless OAuth authorization-link sign-in, QODER_CONFIG_DIR multi-account isolation and 10605 anti-risk-control guardrails.",
+  "version": "0.1.4",
+  "description": "DeepSeek Harness primary model provider driving the local official Qoder CLI (`qodercn --acp` / `qoder --acp`) over ACP v1 with DSH-owned tools via a loopback HTTP/stdio MCP bridge. Mounts the China site (`qoder`) and international site (`qoder-intl`) as separate providers with model credit badges, `/usage` quota pill, headless OAuth link sign-in, isolated QODER*_CONFIG_DIR multi-account support, and 10605 anti-risk-control guardrails.",
   "keywords": [
     "dsh",
     "dsh-plugin",
     "dsh-bundle",
     "qoder",
     "qoder-intl",
+    "qodercn",
     "acp",
     "llm-provider"
   ],

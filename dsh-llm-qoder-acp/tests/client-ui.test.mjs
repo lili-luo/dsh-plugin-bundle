@@ -1,4 +1,4 @@
-// UI tests for the Qoder Intl usage pill and settings card in src/client.js.
+// UI tests for the dual-realm usage pill and settings card in src/client.js.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
@@ -177,7 +177,7 @@ const MODELS = [
   { id: 'qmodel_latest', name: 'Qwen3.5-Coder-Plus', credits: 'x1.20 credits' },
 ]
 
-function makeSiteFixture(site = 'intl') {
+function makeSiteFixture(site) {
   const isCn = site === 'cn'
   return {
     site,
@@ -186,7 +186,7 @@ function makeSiteFixture(site = 'intl') {
     state: 'ready',
     version: '1.2.4',
     binary: `/opt/homebrew/bin/${isCn ? 'qodercn' : 'qoder'}`,
-    configDir: `/tmp/test-dsh/storages/${isCn ? 'qoder-acp' : 'qoder-intl-acp'}`,
+    configDir: `/Users/test/.dsh/storages/${isCn ? 'qoder-acp' : 'qoder-intl-acp'}`,
     contextWindow: 200_000,
     configuredContextWindow: 0,
     defaultEffort: 'high',
@@ -204,7 +204,7 @@ function makeSiteFixture(site = 'intl') {
         enabled: true,
         state: 'idle',
         sessions: 0,
-        email: 'dev@qoder-intl.example',
+        email: isCn ? 'dev@qoder.example' : 'dev@qoder-intl.example',
         authMode: 'oauth',
         env: {},
         contextWindow: 0,
@@ -215,7 +215,7 @@ function makeSiteFixture(site = 'intl') {
   }
 }
 
-function loadClientPlugin({ language = 'zh-CN', remote = {}, usage, credits, serviceMap } = {}) {
+function loadClientPlugin({ language = 'zh-CN', sites = ['cn', 'intl'], remote = {}, usage, credits } = {}) {
   const { React, mount } = createMiniReact()
   let loadedSpec = null
   const window = { __ModuleLoader__: { load(spec) { loadedSpec = spec } } }
@@ -275,7 +275,7 @@ function loadClientPlugin({ language = 'zh-CN', remote = {}, usage, credits, ser
 
   const registrations = []
   const mounted = []
-  let currentModel = { provider: 'qoder-intl', model: 'auto' }
+  let currentModel = { provider: 'qoder', model: 'auto' }
   const subscribers = new Set()
   const store = {
     getSnapshot: () => ({ current: currentModel }),
@@ -284,83 +284,88 @@ function loadClientPlugin({ language = 'zh-CN', remote = {}, usage, credits, ser
   }
 
   const calls = { status: 0, warmup: 0, configure: [], usage: [], credits: [], refreshAccount: [], beginLogin: [], pollLogin: [], cancelLogin: [], accounts: 0 }
-  const status = makeSiteFixture('intl')
-  const intlService = {
-    status: async () => { calls.status += 1; return status },
-    usage: async (request) => {
-      calls.usage.push(request)
-      if (usage) return usage(request)
-      return {
-        session: {
-          sessionId: request && request.sessionId,
-          model: 'auto',
-          contextTokens: 1200,
-          contextWindow: 200_000,
-          totalCredits: 0.5,
-          queueSuspected: false,
+  const services = {}
+  for (const site of sites) {
+    const status = makeSiteFixture(site)
+    const service = {
+      status: async () => { calls.status += 1; return status },
+      usage: async (request) => {
+        calls.usage.push(request)
+        if (usage) return usage(request)
+        return {
+          session: {
+            sessionId: request && request.sessionId,
+            model: 'auto',
+            contextTokens: 1200,
+            contextWindow: 200_000,
+            totalCredits: 0.5,
+            queueSuspected: false,
+            updatedAt: new Date(FIXED_NOW).toISOString(),
+          },
+        }
+      },
+      credits: async (request) => {
+        calls.credits.push(request)
+        if (credits) return credits(request)
+        return {
+          status: 'ok',
+          accountId: (request && request.accountId) || 'default',
+          accountLabel: site === 'intl' ? 'dev@qoder-intl.example' : 'dev@qoder.example',
+          planName: 'Ultra',
+          expiresAt: '2027-01-01T16:00:00.000Z',
+          remaining: 20300,
+          total: 20300,
+          used: 0,
+          groups: [
+            { kind: 'plan', name: '套餐积分', used: 0, total: 20000, remaining: 20000, unit: 'credits' },
+            { kind: 'addon', name: '附加包积分', used: 0, total: 300, remaining: 300, unit: 'credits' },
+          ],
           updatedAt: new Date(FIXED_NOW).toISOString(),
-        },
-      }
-    },
-    credits: async (request) => {
-      calls.credits.push(request)
-      if (credits) return credits(request)
-      return {
-        status: 'ok',
-        accountId: (request && request.accountId) || 'default',
-        accountLabel: 'dev@qoder-intl.example',
-        planName: 'Ultra',
-        expiresAt: '2027-01-01T16:00:00.000Z',
-        remaining: 20300,
-        total: 20300,
-        used: 0,
-        groups: [
-          { kind: 'plan', name: '套餐积分', used: 0, total: 20000, remaining: 20000, unit: 'credits' },
-          { kind: 'addon', name: '附加包积分', used: 0, total: 300, remaining: 300, unit: 'credits' },
-        ],
-        updatedAt: new Date(FIXED_NOW).toISOString(),
-      }
-    },
-    warmup: async () => { calls.warmup += 1; return status },
-    configure: async (patch) => {
-      calls.configure.push(patch)
-      const next = { ...status, ...patch }
-      if (patch.contextWindow !== undefined) next.configuredContextWindow = patch.contextWindow
-      Object.assign(status, next)
-      return next
-    },
-    accounts: async () => { calls.accounts += 1; return { accounts: status.accounts } },
-    refreshAccount: async (request) => {
-      calls.refreshAccount.push(request)
-      const next = {
-        ...status,
-        accounts: status.accounts.map((account) => account.id === request.accountId ? { ...account, email: 'new@qoder-intl.example', authMode: 'oauth' } : account),
-      }
-      Object.assign(status, next)
-      return next
-    },
-    beginLogin: async (request) => {
-      calls.beginLogin.push(request)
-      return {
-        accountId: request.accountId,
-        url: `https://qoder.com/device/selectAccounts?sourceType=CLI&nonce=test`,
-        expiresAt: new Date(FIXED_NOW + 600_000).toISOString(),
-      }
-    },
-    pollLogin: async (request) => {
-      calls.pollLogin.push(request)
-      const next = {
-        ...status,
-        accounts: status.accounts.map((account) => account.id === request.accountId ? { ...account, email: 'new@qoder-intl.example', authMode: 'oauth' } : account),
-      }
-      Object.assign(status, next)
-      return { accountId: request.accountId, state: 'ok', email: 'new@qoder-intl.example', status: next }
-    },
-    cancelLogin: async (request) => {
-      calls.cancelLogin.push(request)
-      return status
-    },
-    ...remote,
+        }
+      },
+      warmup: async () => { calls.warmup += 1; return status },
+      configure: async (patch) => {
+        calls.configure.push(patch)
+        const next = { ...status, ...patch }
+        if (patch.contextWindow !== undefined) next.configuredContextWindow = patch.contextWindow
+        Object.assign(status, next)
+        return next
+      },
+      accounts: async () => { calls.accounts += 1; return { accounts: status.accounts } },
+      refreshAccount: async (request) => {
+        calls.refreshAccount.push(request)
+        const next = {
+          ...status,
+          accounts: status.accounts.map((account) => account.id === request.accountId ? { ...account, email: 'new@qoder.example', authMode: 'oauth' } : account),
+        }
+        Object.assign(status, next)
+        return next
+      },
+      beginLogin: async (request) => {
+        calls.beginLogin.push(request)
+        const host = site === 'intl' ? 'qoder.com' : 'qoder.cn'
+        return {
+          accountId: request.accountId,
+          url: `https://${host}/device/selectAccounts?sourceType=CLI&nonce=test`,
+          expiresAt: new Date(FIXED_NOW + 600_000).toISOString(),
+        }
+      },
+      pollLogin: async (request) => {
+        calls.pollLogin.push(request)
+        const next = {
+          ...status,
+          accounts: status.accounts.map((account) => account.id === request.accountId ? { ...account, email: 'new@qoder.example', authMode: 'oauth' } : account),
+        }
+        Object.assign(status, next)
+        return { accountId: request.accountId, state: 'ok', email: 'new@qoder.example', status: next }
+      },
+      cancelLogin: async (request) => {
+        calls.cancelLogin.push(request)
+        return status
+      },
+      ...(remote[site] || {}),
+    }
+    services[site] = service
   }
 
   const slots = {
@@ -374,24 +379,21 @@ function loadClientPlugin({ language = 'zh-CN', remote = {}, usage, credits, ser
       }
     },
   }
-  const defaultServiceMap = {
-    'remote:qoderIntlAcp': intlService,
-    'remote.qoderIntlAcp': intlService,
-  }
   const ctx = {
     remote: { $mount: (payload) => { mounted.push(payload); return () => undefined } },
     slots,
     modelDirectories: { directoryFor: () => ({ store }) },
     effect(fn) { fn() },
     get(key) {
-      if (serviceMap) return serviceMap[key]
-      return defaultServiceMap[key]
+      if (key === 'remote.qoderAcp') return services.cn
+      if (key === 'remote.qoderIntlAcp') return services.intl
+      return undefined
     },
     inject(_deps, callback) { callback(ctx) },
   }
   plugin.apply(ctx)
   const slotOf = (name, key) => registrations.filter((entry) => entry.meta.name === name).find((entry) => key === undefined || entry.meta.id === key || entry.meta.key === key)
-  return { registrations, mounted, mount, store, intervals, calls, services: { intl: intlService }, slotOf }
+  return { registrations, mounted, mount, store, intervals, calls, services, slotOf }
 }
 
 // ── bundle & descriptors ──────────────────────────────────────────────────
@@ -410,91 +412,166 @@ test('client.js stays compatible with the mini-React sandbox (no Set/Map/useMemo
   assert.doesNotMatch(source, /\buseMemo\s*\(/)
 })
 
-test('single Qoder Intl instance mounts ten Typert descriptors on qoderIntlAcp', () => {
+test('both realms mount ten Typert descriptors sharing the package name', () => {
   const plugin = loadClientPlugin()
   assert.equal(plugin.mounted.length, 1)
   const { package: pkg, descriptors } = plugin.mounted[0]
   assert.equal(pkg, 'dsh-llm-qoder-acp')
-  assert.equal(descriptors.length, 10)
-  assert.ok(descriptors.every((descriptor) => descriptor.service === 'qoderIntlAcp'))
+  assert.equal(descriptors.length, 20)
   const expected = ['status', 'usage', 'credits', 'warmup', 'configure', 'accounts', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin']
-  const mine = descriptors.filter((descriptor) => descriptor.service === 'qoderIntlAcp')
-  assert.equal(JSON.stringify(mine.map((descriptor) => descriptor.method)), JSON.stringify(expected))
-  assert.ok(mine.every((descriptor) => descriptor.namespace === 'qoderIntlAcp'))
-  assert.ok(mine.every((descriptor) => descriptor.invocation.kind === 'direct'))
-  assert.ok(mine.every((descriptor) => descriptor.id === `dsh-llm-qoder-acp#qoderIntlAcp/${descriptor.method}`))
-  const byMethod = Object.fromEntries(mine.map((descriptor) => [descriptor.method, descriptor]))
-  assert.equal(byMethod.status.parameters.length, 0)
-  assert.equal(byMethod.warmup.parameters.length, 0)
-  assert.equal(byMethod.accounts.parameters.length, 0)
-  for (const method of ['usage', 'credits', 'configure', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin']) {
-    assert.equal(byMethod[method].parameters.length, 1, method)
-    assert.equal(byMethod[method].parameters[0].name, 'request')
-    assert.equal(byMethod[method].parameters[0].wire, 'request')
-    assert.equal(byMethod[method].parameters[0].source, 'json')
-    assert.equal(byMethod[method].parameters[0].codec.mode, 'strict')
-  }
-  assert.equal(byMethod.status.result.typeSymbol, 'dsh-llm-qoder-acp#Status')
-  assert.equal(byMethod.usage.result.typeSymbol, 'dsh-llm-qoder-acp#Usage')
-  assert.equal(byMethod.credits.result.typeSymbol, 'dsh-llm-qoder-acp#Credits')
-  assert.equal(byMethod.beginLogin.result.typeSymbol, 'dsh-llm-qoder-acp#BrowserLogin')
-  assert.throws(() => byMethod.status.result.create().parse([]), /Invalid qoder payload/)
-  assert.equal(JSON.stringify(byMethod.status.result.create().parse({ ok: true })), JSON.stringify({ ok: true }))
-
-  // China-site UI slots are not mounted.
-  assert.equal(plugin.slotOf('settings.section', 'qoder-acp'), undefined)
-  assert.equal(plugin.slotOf('settings.models.provider-card', 'llm-qoder-acp'), undefined)
-  assert.equal(plugin.slotOf('conversation.input.right', 'qoder-acp-usage'), undefined)
-})
-
-test('makeClient prefers remote:<service> and falls back to remote.<service> when key or method is missing', async () => {
-  const baseUsage = async ({ sessionId }) => ({
-    session: { sessionId, model: 'auto', contextTokens: 10_000, contextWindow: 200_000, totalCredits: 1, queueSuspected: false },
-  })
-
-  // 1. Colon key is preferred over dot key when both implement the method.
-  const dotUsage = async ({ sessionId }) => ({
-    session: { sessionId, model: 'auto', contextTokens: 22_000, contextWindow: 200_000, totalCredits: 1, queueSuspected: false },
-  })
-  const seedPlugin = loadClientPlugin({
-    usage: async ({ sessionId }) => {
-      const r = await baseUsage({ sessionId })
-      return { session: { ...r.session, contextTokens: 111_000 } }
-    },
-  })
-  const colonService = seedPlugin.services.intl
-  const dotService = { ...colonService, usage: dotUsage }
-  const colonPlugin = loadClientPlugin({
-    serviceMap: { 'remote:qoderIntlAcp': colonService, 'remote.qoderIntlAcp': dotService },
-  })
-  const colonSlot = colonPlugin.slotOf('conversation.input.right', 'qoder-intl-acp-usage')
-  const colonView = colonPlugin.mount(colonSlot.Component, colonSlot.meta.inject('session-colon'))
-  await flush()
-  await flush()
-  assert.match(textOf(colonView.tree), /111K\/200K ctx/)
-  colonView.unmount()
-
-  // Wrap into fresh plugin instances sharing the dot service to exercise each fallback branch.
-  for (const map of [
-    { 'remote.qoderIntlAcp': dotService },
-    { 'remote:qoderIntlAcp': { status: async () => ({}) }, 'remote.qoderIntlAcp': dotService },
-  ]) {
-    const plugin = loadClientPlugin({ serviceMap: { ...map } })
-    // Replace only `usage` on the dot service; colon stub lacks `usage` or the colon key itself is absent.
-    const slot = plugin.slotOf('conversation.input.right', 'qoder-intl-acp-usage')
-    const view = plugin.mount(slot.Component, slot.meta.inject('session-dot'))
-    await flush()
-    await flush()
-    assert.match(textOf(view.tree), /22K\/200K ctx/)
-    view.unmount()
+  for (const service of ['qoderAcp', 'qoderIntlAcp']) {
+    const mine = descriptors.filter((descriptor) => descriptor.service === service)
+    assert.equal(JSON.stringify(mine.map((descriptor) => descriptor.method)), JSON.stringify(expected), service)
+    assert.ok(mine.every((descriptor) => descriptor.namespace === service))
+    assert.ok(mine.every((descriptor) => descriptor.invocation.kind === 'direct'))
+    assert.ok(mine.every((descriptor) => descriptor.id === `dsh-llm-qoder-acp#${service}/${descriptor.method}`))
+    const byMethod = Object.fromEntries(mine.map((descriptor) => [descriptor.method, descriptor]))
+    assert.equal(byMethod.status.parameters.length, 0)
+    assert.equal(byMethod.warmup.parameters.length, 0)
+    assert.equal(byMethod.accounts.parameters.length, 0)
+    for (const method of ['usage', 'credits', 'configure', 'refreshAccount', 'beginLogin', 'pollLogin', 'cancelLogin']) {
+      assert.equal(byMethod[method].parameters.length, 1, method)
+      assert.equal(byMethod[method].parameters[0].name, 'request')
+      assert.equal(byMethod[method].parameters[0].wire, 'request')
+      assert.equal(byMethod[method].parameters[0].source, 'json')
+      assert.equal(byMethod[method].parameters[0].codec.mode, 'strict')
+    }
+    assert.equal(byMethod.status.result.typeSymbol, 'dsh-llm-qoder-acp#Status')
+    assert.equal(byMethod.usage.result.typeSymbol, 'dsh-llm-qoder-acp#Usage')
+    assert.equal(byMethod.credits.result.typeSymbol, 'dsh-llm-qoder-acp#Credits')
+    assert.equal(byMethod.beginLogin.result.typeSymbol, 'dsh-llm-qoder-acp#BrowserLogin')
+    assert.throws(() => byMethod.status.result.create().parse([]), /Invalid qoder payload/)
+    assert.equal(JSON.stringify(byMethod.status.result.create().parse({ ok: true })), JSON.stringify({ ok: true }))
   }
 })
 
 // ── UsagePill ─────────────────────────────────────────────────────────────
 
-test('the usage pill shows account credits, context occupancy, cache hit, and the queue hint', async () => {
+test('both realm pills calculate remaining quota independently of context and session spend', async () => {
+  for (const site of ['cn', 'intl']) {
+    for (const [remaining, total, width] of [[75, 100, '75%'], [0, 100, '0.0%'], [120, 100, '100%']]) {
+      const plugin = loadClientPlugin({
+        credits: async () => ({ status: 'ok', accountId: 'default', remaining, total, groups: [], updatedAt: new Date(FIXED_NOW).toISOString() }),
+        usage: async ({ sessionId }) => ({ session: {
+          sessionId, model: 'auto', totalCredits: 2.75,
+          contextTokens: 900000, contextWindow: 1000000,
+          updatedAt: new Date(FIXED_NOW).toISOString(),
+        } }),
+      })
+      plugin.store.setCurrent({ provider: site === 'cn' ? 'qoder' : 'qoder-intl', model: 'auto' })
+      const slot = plugin.slotOf('conversation.input.right', site === 'cn' ? 'qoder-acp-usage' : 'qoder-intl-acp-usage')
+      const view = plugin.mount(slot.Component, slot.meta.inject(`quota-${site}-${remaining}`))
+      await flush()
+      await flush()
+      assert.match(textOf(view.tree), /本会话\s*2\.75 积分/)
+      assert.doesNotMatch(textOf(view.tree), /900K\/1M ctx/)
+      const fill = findOne(view.tree, node => node.props?.className === 'dsh-qdr-bar-fill')
+      assert.ok(fill, `${site}: known quota has a bar`)
+      assert.equal(fill.props.style.width, width)
+      const button = findOne(view.tree, node => node.tag === 'button')
+      assert.match(button.props.title, /剩余|Remaining/)
+      view.unmount()
+    }
+  }
+})
+
+test('unknown quota totals never masquerade as a measured balance progress', async () => {
+  for (const quota of [
+    { status: 'ok', remaining: 50 },
+    { status: 'ok', remaining: 0, total: 0 },
+    { status: 'ok', remaining: 50, total: NaN },
+    { status: 'ok', remaining: Infinity, total: 100 },
+    { status: 'error' },
+  ]) {
+    const plugin = loadClientPlugin({ credits: async () => ({ ...quota, accountId: 'default', groups: [] }) })
+    const slot = plugin.slotOf('conversation.input.right', 'qoder-acp-usage')
+    const view = plugin.mount(slot.Component, slot.meta.inject('unknown-quota'))
+    await flush()
+    await flush()
+    assert.match(textOf(view.tree), /本会话\s*0\.5 积分/)
+    assert.equal(findOne(view.tree, node => node.props?.className === 'dsh-qdr-bar-fill'), null)
+    view.unmount()
+  }
+})
+
+test('unknown session spend is distinguished from a confirmed zero in both realms', async () => {
+  for (const site of ['cn', 'intl']) {
+    for (const spend of [undefined, NaN, Infinity, -1]) {
+      const plugin = loadClientPlugin({ usage: async ({ sessionId }) => ({ session: { sessionId, model: 'auto', totalCredits: spend } }) })
+      plugin.store.setCurrent({ provider: site === 'cn' ? 'qoder' : 'qoder-intl', model: 'auto' })
+      const slot = plugin.slotOf('conversation.input.right', site === 'cn' ? 'qoder-acp-usage' : 'qoder-intl-acp-usage')
+      const view = plugin.mount(slot.Component, slot.meta.inject('unknown-spend'))
+      await flush()
+      await flush()
+      assert.match(textOf(view.tree), /本会话 — 积分/)
+      assert.doesNotMatch(textOf(view.tree), /本会话 0 积分/)
+      view.unmount()
+    }
+  }
+})
+
+test('remaining quota falls back to group totals and warns only when balance is low', async () => {
+  for (const [remaining, total, tone] of [
+    [10, 100, 'var(--dsw-alias-state-error-primary)'],
+    [25, 100, 'var(--dsw-alias-state-warn-primary)'],
+    [80, 100, 'currentColor'],
+  ]) {
+    const plugin = loadClientPlugin({ credits: async () => ({ status: 'ok', remaining, groups: [{ total }], accountId: 'default' }) })
+    const slot = plugin.slotOf('conversation.input.right', 'qoder-acp-usage')
+    const view = plugin.mount(slot.Component, slot.meta.inject('group-quota'))
+    await flush()
+    await flush()
+    const fill = findOne(view.tree, node => node.props?.['data-qdr-bar-fill'] === 'remaining')
+    assert.ok(fill)
+    assert.equal(fill.props.style.background, tone)
+    assert.equal(fill.props.style.width, `${remaining}%`)
+    view.unmount()
+  }
+})
+
+test('stale quota is clearly marked in both pills and failure time is not presented as a successful refresh', async () => {
+  for (const site of ['cn', 'intl']) {
+    for (const failed of [false, true]) {
+      const plugin = loadClientPlugin({
+        usage: async () => ({ session: null }),
+        credits: async () => ({ status: failed ? 'error' : 'ok', cached: true,
+          remaining: 75, total: 100, groups: [], accountId: 'default',
+          error: failed ? 'offline' : undefined, updatedAt: new Date(FIXED_NOW).toISOString() }),
+      })
+      plugin.store.setCurrent({ provider: site === 'cn' ? 'qoder' : 'qoder-intl', model: 'auto' })
+      const slot = plugin.slotOf('conversation.input.right', site === 'cn' ? 'qoder-acp-usage' : 'qoder-intl-acp-usage')
+      const view = plugin.mount(slot.Component, slot.meta.inject('stale-quota'))
+      await flush(); await flush()
+      const button = findOne(view.tree, node => node.tag === 'button')
+      const marker = findOne(view.tree, node => node.props?.className === 'dsh-qdr-stale')
+      if (failed) {
+        assert.ok(marker)
+        assert.match(textOf(marker), /上次额度/)
+        assert.match(button.props.title, /可能已过期/)
+      } else assert.equal(marker, null, 'normal cached results are not stale')
+      button.props.onClick()
+      await flush(); await flush()
+      const dialog = findOne(view.tree, node => node.props?.role === 'dialog')
+      if (failed) {
+        assert.match(textOf(dialog), /上次结果/)
+        assert.match(textOf(dialog), /刷新失败/)
+      } else assert.doesNotMatch(textOf(dialog), /上次结果|刷新失败/)
+      view.unmount()
+    }
+  }
+})
+
+test('the usage pill shows session spend and remaining quota while context stays in the popover', async () => {
   const { mount, store, calls, slotOf } = loadClientPlugin({
     language: 'zh-CN',
+    credits: async () => ({
+      status: 'ok', accountId: 'default', accountLabel: 'dev@qoder.example',
+      planName: 'Ultra', remaining: 2500, total: 10000, used: 7500,
+      groups: [
+        { kind: 'plan', name: '套餐积分', used: 7000, total: 9000, remaining: 2000, unit: 'credits' },
+        { kind: 'addon', name: '附加包积分', used: 500, total: 1000, remaining: 500, unit: 'credits' },
+      ], expiresAt: '2027-01-01T16:00:00.000Z', updatedAt: new Date(FIXED_NOW).toISOString(),
+    }),
     usage: async ({ sessionId }) => ({
       session: {
         sessionId,
@@ -509,9 +586,9 @@ test('the usage pill shows account credits, context occupancy, cache hit, and th
       },
     }),
   })
-  const slot = slotOf('conversation.input.right', 'qoder-intl-acp-usage')
-  assert.ok(slot, 'intl UsagePill registers on conversation.input.right')
-  assert.equal(slot.meta.order, 1002)
+  const slot = slotOf('conversation.input.right', 'qoder-acp-usage')
+  assert.ok(slot, 'cn UsagePill registers on conversation.input.right')
+  assert.equal(slot.meta.order < (slotOf('conversation.input.right', 'qoder-intl-acp-usage').meta.order), true)
   const view = mount(slot.Component, slot.meta.inject('session-q'))
   await flush()
   await flush()
@@ -519,9 +596,9 @@ test('the usage pill shows account credits, context occupancy, cache hit, and th
   assert.equal(calls.usage[0].sessionId, 'session-q')
   assert.equal(calls.credits.length, 1)
   const text = textOf(view.tree)
-  assert.match(text, /^Qoder Intl/)
-  assert.match(text, /20,300 积分/)
-  assert.match(text, /150K\/1M ctx/)
+  assert.match(text, /^Qoder/)
+  assert.match(text, /本会话\s*12\.5 积分/)
+  assert.doesNotMatch(text, /2,500 积分|150K\/1M ctx/)
   assert.match(text, /排队中/)
   const button = findOne(view.tree, (node) => node.tag === 'button')
   assert.match(button.props.title, /排队/)
@@ -530,7 +607,7 @@ test('the usage pill shows account credits, context occupancy, cache hit, and th
   assert.ok(queueBadge, 'the queued badge renders in the trigger')
   const fills = findAll(view.tree, (node) => node.props && node.props.className === 'dsh-qdr-bar-fill')
   assert.equal(fills.length, 1)
-  assert.equal(fills[0].props.style.width, '15%')
+  assert.equal(fills[0].props.style.width, '25%')
 
   button.props.onClick()
   await flush()
@@ -538,8 +615,8 @@ test('the usage pill shows account credits, context occupancy, cache hit, and th
   const dialog = findOne(view.tree, (node) => node.props && node.props.role === 'dialog')
   assert.ok(dialog, 'clicking the pill opens the details popover')
   const dialogText = textOf(dialog)
-  assert.match(dialogText, /Qoder 账号额度|Qoder Intl 账号额度/)
-  assert.match(dialogText, /20,300 积分/)
+  assert.match(dialogText, /Qoder 账号额度/)
+  assert.match(dialogText, /2,500 积分/)
   assert.match(dialogText, /Ultra/)
   assert.match(dialogText, /套餐积分/)
   assert.match(dialogText, /附加包积分/)
@@ -568,22 +645,7 @@ test('the usage pill shows account credits, context occupancy, cache hit, and th
   view.unmount()
 })
 
-test('the intl pill hides for China provider ids and only tracks qoder-intl', async () => {
-  const plugin = loadClientPlugin({ language: 'zh-CN' })
-  const slot = plugin.slotOf('conversation.input.right', 'qoder-intl-acp-usage')
-  assert.equal(slot.meta.order, 1002)
-  const view = plugin.mount(slot.Component, slot.meta.inject('session-intl'))
-  await flush()
-  await flush()
-  assert.match(textOf(view.tree), /^Qoder Intl/)
-  plugin.store.setCurrent({ provider: 'qoder', model: 'auto' })
-  assert.equal(view.tree, null, 'selecting the legacy cn provider id does not activate the intl pill')
-  plugin.store.setCurrent({ provider: 'qoder-intl', model: 'qmodel_latest' })
-  assert.ok(view.tree)
-  view.unmount()
-})
-
-test('the pill omits credits and the queue hint when account quota is unavailable and session spent zero', async () => {
+test('the pill keeps zero session spend and omits a quota bar when account quota is unavailable', async () => {
   const { mount, slotOf } = loadClientPlugin({
     language: 'en-US',
     credits: async () => ({ status: 'error', accountId: 'default', accountLabel: '', error: '', groups: [], updatedAt: new Date(FIXED_NOW).toISOString() }),
@@ -599,20 +661,18 @@ test('the pill omits credits and the queue hint when account quota is unavailabl
       },
     }),
   })
-  const slot = slotOf('conversation.input.right', 'qoder-intl-acp-usage')
+  const slot = slotOf('conversation.input.right', 'qoder-acp-usage')
   const view = mount(slot.Component, slot.meta.inject('session-plain'))
   await flush()
   await flush()
   const text = textOf(view.tree)
-  assert.match(text, /Qoder Intl/)
-  assert.match(text, /500\/200K ctx/)
-  assert.doesNotMatch(text, /credits/)
+  assert.match(text, /Qoder/)
+  assert.doesNotMatch(text, /500\/200K ctx/)
+  assert.match(text, /Session\s*0 credits/)
   assert.doesNotMatch(text, /Queued|排队/)
   const button = findOne(view.tree, (node) => node.tag === 'button')
-  assert.match(button.props.title, /Qoder credits and session/)
   const fill = findOne(view.tree, (node) => node.props && node.props.className === 'dsh-qdr-bar-fill')
-  assert.equal(fill.props.style.width, '0.3%')
-  assert.equal(fill.props.style.background, 'currentColor')
+  assert.equal(fill, null)
   button.props.onClick()
   await flush()
   await flush()
@@ -623,18 +683,66 @@ test('the pill omits credits and the queue hint when account quota is unavailabl
   view.unmount()
 })
 
+test('the qoder-intl pill tracks the intl provider and service separately', async () => {
+  const { mount, store, calls, slotOf } = loadClientPlugin({
+    language: 'zh-CN',
+    usage: async ({ sessionId }) => ({
+      session: {
+        sessionId,
+        model: 'qmodel_latest',
+        contextTokens: 140_000,
+        contextWindow: 200_000,
+        totalCredits: 3.25,
+        queueSuspected: false,
+        updatedAt: new Date(FIXED_NOW).toISOString(),
+      },
+    }),
+  })
+  const cnSlot = slotOf('conversation.input.right', 'qoder-acp-usage')
+  const cnView = mount(cnSlot.Component, cnSlot.meta.inject('session-cn'))
+  await flush()
+  await flush()
+  const cnButton = findOne(cnView.tree, (node) => node.tag === 'button')
+  cnButton.props.onClick()
+  await flush()
+  await flush()
+  const cnDialog = findOne(cnView.tree, (node) => node.props && node.props.role === 'dialog')
+  assert.match(textOf(cnDialog), /3\.25 积分/)
+  const cnFill = findOne(cnView.tree, (node) => node.props && node.props.className === 'dsh-qdr-bar-fill')
+  assert.equal(cnFill.props.style.width, '100%')
+  assert.equal(cnFill.props.style.background, 'currentColor')
+  cnView.unmount()
+  store.setCurrent({ provider: 'qoder-intl', model: 'qmodel_latest' })
+  const intlSlot = slotOf('conversation.input.right', 'qoder-intl-acp-usage')
+  assert.equal(intlSlot.meta.order, cnSlot.meta.order + 1)
+  const view = mount(intlSlot.Component, intlSlot.meta.inject('session-intl'))
+  await flush()
+  await flush()
+  const text = textOf(view.tree)
+  assert.match(text, /^Qoder Intl/)
+  assert.match(text, /本会话\s*3\.25 积分/)
+  assert.doesNotMatch(text, /20,300 积分|140K\/200K ctx/)
+  const fill = findOne(view.tree, (node) => node.props && node.props.className === 'dsh-qdr-bar-fill')
+  assert.equal(fill.props.style.width, '100%')
+  assert.equal(fill.props.style.background, 'currentColor')
+  const cnButtonAgain = findOne(view.tree, (node) => node.tag === 'button')
+  assert.ok(cnButtonAgain)
+  assert.equal(calls.usage.at(-1).sessionId, 'session-intl')
+  view.unmount()
+})
+
 test('the pill surfaces an error badge and retry popover when usage and credits cannot be read', async () => {
   const { mount, slotOf } = loadClientPlugin({
     language: 'zh-CN',
     usage: async () => { throw new Error('boom') },
     credits: async () => ({ status: 'error', accountId: 'default', accountLabel: '', error: 'quota unavailable', groups: [], updatedAt: new Date(FIXED_NOW).toISOString() }),
   })
-  const slot = slotOf('conversation.input.right', 'qoder-intl-acp-usage')
+  const slot = slotOf('conversation.input.right', 'qoder-acp-usage')
   const view = mount(slot.Component, slot.meta.inject('session-err'))
   await flush()
   await flush()
   const text = textOf(view.tree)
-  assert.match(text, /^Qoder Intl/)
+  assert.match(text, /^Qoder/)
   assert.match(text, /!$/)
   const button = findOne(view.tree, (node) => node.tag === 'button')
   assert.match(button.props.title, /读取失败：boom/)
@@ -655,7 +763,7 @@ test('the pill renders modelName when provided and a compact empty-session hint 
     language: 'zh-CN',
     usage: async () => ({ session: null }),
   })
-  const emptySlot = emptyPlugin.slotOf('conversation.input.right', 'qoder-intl-acp-usage')
+  const emptySlot = emptyPlugin.slotOf('conversation.input.right', 'qoder-acp-usage')
   const emptyView = emptyPlugin.mount(emptySlot.Component, emptySlot.meta.inject('session-empty'))
   await flush()
   await flush()
@@ -682,7 +790,7 @@ test('the pill renders modelName when provided and a compact empty-session hint 
       },
     }),
   })
-  const namedSlot = namedPlugin.slotOf('conversation.input.right', 'qoder-intl-acp-usage')
+  const namedSlot = namedPlugin.slotOf('conversation.input.right', 'qoder-acp-usage')
   const namedView = namedPlugin.mount(namedSlot.Component, namedSlot.meta.inject('session-named'))
   await flush()
   await flush()
@@ -697,7 +805,7 @@ test('the pill renders modelName when provided and a compact empty-session hint 
 
 test('account editor blocks socks5h:// proxy URLs before calling configure', async () => {
   const plugin = loadClientPlugin({ language: 'zh-CN' })
-  const slot = plugin.slotOf('settings.section', 'qoder-intl-acp')
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
   const view = plugin.mount(slot.Component, slot.meta.inject())
   await flush()
   await flush()
@@ -754,27 +862,29 @@ test('settings top card shows credits summary row with inline breakdown and acco
 
 // ── SettingsCard ────────────────────────────────────────────────────────
 
-test('the intl settings card exposes status, policy choices, models, accounts, and the anti-risk banner', async () => {
+test('the cn settings card exposes status, policy choices, models, accounts, and the anti-risk banner', async () => {
   const plugin = loadClientPlugin()
-  const slot = plugin.slotOf('settings.section', 'qoder-intl-acp')
-  assert.ok(slot, 'intl settings card registers at qoder-intl-acp')
-  assert.equal(slot.meta.label(), 'Qoder Intl')
-  assert.equal(slot.meta.order, 46)
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
+  assert.ok(slot, 'cn settings card registers at qoder-acp')
+  assert.equal(slot.meta.label(), 'Qoder')
+  assert.equal(slot.meta.order, 45)
   const injected = slot.meta.inject()
-  assert.equal(injected.label, 'Qoder Intl')
-  assert.equal(injected.cliName, 'qoder')
+  assert.equal(injected.label, 'Qoder')
+  assert.equal(injected.cliName, 'qodercn')
   const view = plugin.mount(slot.Component, injected)
   await flush()
   await flush()
   const text = textOf(view.tree)
-  assert.match(text, /^Qoder Intl/)
-  assert.match(text, /已连接 · qoder 1\.2\.4/)
+  assert.match(text, /^Qoder/)
+  assert.match(text, /状态已连接 · qodercn 1\.2\.4/)
   assert.doesNotMatch(text, /上下文窗口/)
   assert.doesNotMatch(text, /默认思考/)
   assert.match(text, /MCP 传输自动 · HTTP 优先/)
   assert.match(text, /单账号并发上限2/)
   assert.match(text, /限流自动换号关闭（推荐防风控）/)
+  // The model block receives the status catalog through the provider adapter.
   assert.match(text, /已选 2 \/ 3 个模型/)
+  // The account panel renders the built-in multi-account notice above the rows.
   const banner = findOne(view.tree, (node) => node.props && node.props['data-qdr-risk-banner'] === 'true')
   assert.ok(banner, 'risk banner is rendered inside the accounts panel')
   const bannerText = textOf(banner)
@@ -783,14 +893,16 @@ test('the intl settings card exposes status, policy choices, models, accounts, a
   assert.match(bannerText, /单号正常使用不受影响/)
   assert.match(bannerText, /单主力号/)
   assert.match(bannerText, /低并发/)
-  assert.match(text, /dev@qoder-intl\.example/)
+  assert.match(text, /dev@qoder\.example/)
+  // The environment card shows only the binary path and config root.
   const env = findOne(view.tree, (node) => node.props && node.props.className === 'dsh-qdr-section')
   assert.ok(env)
   const envText = textOf(env)
-  assert.match(envText, /\/opt\/homebrew\/bin\/qoder/)
-  assert.match(envText, /\/tmp\/test-dsh\/storages\/qoder-intl-acp/)
+  assert.match(envText, /\/opt\/homebrew\/bin\/qodercn/)
+  assert.match(envText, /\/Users\/test\/\.dsh\/storages\/qoder-acp/)
   assert.doesNotMatch(envText, /鉴权/)
 
+  // Refresh reruns warmup and force-refreshes credits rather than plain status.
   const refresh = findOne(view.tree, (node) => node.props && String(node.props.className || '').includes('dsh-qdr-refresh'))
   assert.ok(refresh)
   assert.equal(textOf(refresh), '刷新')
@@ -806,7 +918,7 @@ test('the intl settings card exposes status, policy choices, models, accounts, a
 
 test('MCP transport and rate-limit rotation rows patch the live overrides', async () => {
   const plugin = loadClientPlugin()
-  const slot = plugin.slotOf('settings.section', 'qoder-intl-acp')
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
   const view = plugin.mount(slot.Component, slot.meta.inject())
   await flush()
   await flush()
@@ -853,12 +965,35 @@ test('MCP transport and rate-limit rotation rows patch the live overrides', asyn
   view.unmount()
 })
 
-test('provider-card entry registers only for intl and shows the model catalog block', async () => {
+test('the intl settings card binds qoderIntlAcp, label Qoder Intl, and cliName qoder', async () => {
   const plugin = loadClientPlugin()
-  assert.equal(plugin.slotOf('settings.models.provider-card', 'llm-qoder-acp'), undefined)
+  const slot = plugin.slotOf('settings.section', 'qoder-intl-acp')
+  assert.ok(slot, 'intl settings card registers at qoder-intl-acp')
+  assert.equal(slot.meta.label(), 'Qoder Intl')
+  assert.equal(slot.meta.order, 46)
+  const injected = slot.meta.inject()
+  assert.equal(injected.label, 'Qoder Intl')
+  assert.equal(injected.cliName, 'qoder')
+  const view = plugin.mount(slot.Component, injected)
+  await flush()
+  await flush()
+  const text = textOf(view.tree)
+  assert.match(text, /^Qoder Intl/)
+  assert.match(text, /已连接 · qoder 1\.2\.4/)
+  assert.match(text, /\/opt\/homebrew\/bin\/qoder/)
+  assert.match(text, /\/Users\/test\/\.dsh\/storages\/qoder-intl-acp/)
+  assert.match(text, /dev@qoder-intl\.example/)
+  assert.equal(plugin.calls.configure.length, 0)
+  view.unmount()
+})
+
+test('provider-card entries register for both realms and show the model catalog block', async () => {
+  const plugin = loadClientPlugin()
+  const cnSlot = plugin.slotOf('settings.models.provider-card', 'llm-qoder-acp')
   const intlSlot = plugin.slotOf('settings.models.provider-card', 'llm-qoder-intl-acp')
+  assert.ok(cnSlot)
   assert.ok(intlSlot)
-  const view = plugin.mount(intlSlot.Component, intlSlot.meta.inject())
+  const view = plugin.mount(cnSlot.Component, cnSlot.meta.inject())
   await flush()
   await flush()
   const text = textOf(view.tree)
@@ -871,23 +1006,25 @@ test('provider-card entry registers only for intl and shows the model catalog bl
 })
 
 test('headless OAuth sign-in renders only the clickable authorization link and poll detects login', async () => {
-  const base = makeSiteFixture('intl')
+  const base = makeSiteFixture('cn')
   const accounts = [{ ...base.accounts[0], email: '', authMode: 'none' }]
   let pollStep = 0
   const plugin = loadClientPlugin({
     remote: {
-      status: async () => ({ ...base, accounts }),
-      configure: async (patch) => ({ ...base, ...patch, accounts }),
-      warmup: async () => ({ ...base, accounts }),
-      pollLogin: async (req) => {
-        pollStep += 1
-        if (pollStep === 1) return { accountId: req.accountId, state: 'pending', email: '', status: { ...base, accounts } }
-        const signed = [{ ...base.accounts[0], email: 'new@qoder-intl.example', authMode: 'oauth' }]
-        return { accountId: req.accountId, state: 'ok', email: 'new@qoder-intl.example', status: { ...base, accounts: signed } }
+      cn: {
+        status: async () => ({ ...base, accounts }),
+        configure: async (patch) => ({ ...base, ...patch, accounts }),
+        warmup: async () => ({ ...base, accounts }),
+        pollLogin: async (req) => {
+          pollStep += 1
+          if (pollStep === 1) return { accountId: req.accountId, state: 'pending', email: '', status: { ...base, accounts } }
+          const signed = [{ ...base.accounts[0], email: 'new@qoder.example', authMode: 'oauth' }]
+          return { accountId: req.accountId, state: 'ok', email: 'new@qoder.example', status: { ...base, accounts: signed } }
+        },
       },
     },
   })
-  const slot = plugin.slotOf('settings.section', 'qoder-intl-acp')
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
   const view = plugin.mount(slot.Component, slot.meta.inject())
   await flush()
   await flush()
@@ -899,45 +1036,49 @@ test('headless OAuth sign-in renders only the clickable authorization link and p
   assert.equal(JSON.stringify(plugin.calls.beginLogin), JSON.stringify([{ accountId: 'default' }]))
   const link = findOne(view.tree, (node) => node.tag === 'a')
   assert.ok(link, 'the login panel renders a clickable authorization link')
-  assert.match(link.props.href, /^https:\/\/qoder\.com\/device\/selectAccounts\?/)
+  assert.match(link.props.href, /^https:\/\/qoder\.cn\/device\/selectAccounts\?/)
   assert.equal(findOne(view.tree, (node) => node.tag === 'pre'), null, 'no terminal command box is shown')
   assert.ok(findOne(view.tree, (node) => node.tag === 'button' && textOf(node) === '复制链接'), 'renders a Copy link button for VPS use')
   const check = findOne(view.tree, (node) => node.tag === 'button' && textOf(node) === '检测登录')
   assert.ok(check)
+  // First click sees pending and shows browser-authorization hint (not terminal hint).
   check.props.onClick()
   await flush()
   await flush()
   assert.match(textOf(view.tree), /浏览器打开授权链接/)
   assert.doesNotMatch(textOf(view.tree), /终端/)
+  // Second click sees ok and closes the login panel with signed-in notice.
   const check2 = findOne(view.tree, (node) => node.tag === 'button' && textOf(node) === '检测登录')
   assert.ok(check2)
   check2.props.onClick()
   await flush()
   await flush()
   assert.equal(pollStep, 2)
-  assert.match(textOf(view.tree), /已登录 new@qoder-intl\.example/)
+  assert.match(textOf(view.tree), /已登录 new@qoder\.example/)
   assert.equal(findOne(view.tree, (node) => node.tag === 'a'), null, 'login panel closes after completion')
   view.unmount()
 })
 
 test('expired or failed pollLogin closes the login panel and surfaces the error', async () => {
-  const base = makeSiteFixture('intl')
+  const base = makeSiteFixture('cn')
   const accounts = [{ ...base.accounts[0], email: '', authMode: 'none' }]
   const plugin = loadClientPlugin({
     remote: {
-      status: async () => ({ ...base, accounts }),
-      configure: async (patch) => ({ ...base, ...patch, accounts }),
-      warmup: async () => ({ ...base, accounts }),
-      pollLogin: async (req) => ({
-        accountId: req.accountId,
-        state: 'expired',
-        email: '',
-        error: '登录授权链接已过期，请重新点击「登录」生成新链接',
-        status: { ...base, accounts },
-      }),
+      cn: {
+        status: async () => ({ ...base, accounts }),
+        configure: async (patch) => ({ ...base, ...patch, accounts }),
+        warmup: async () => ({ ...base, accounts }),
+        pollLogin: async (req) => ({
+          accountId: req.accountId,
+          state: 'expired',
+          email: '',
+          error: '登录授权链接已过期，请重新点击「登录」生成新链接',
+          status: { ...base, accounts },
+        }),
+      },
     },
   })
-  const slot = plugin.slotOf('settings.section', 'qoder-intl-acp')
+  const slot = plugin.slotOf('settings.section', 'qoder-acp')
   const view = plugin.mount(slot.Component, slot.meta.inject())
   await flush()
   await flush()
@@ -967,13 +1108,14 @@ test('composer model-menu context row offers Auto (1M) / 900K / 512K / 256K and 
     },
   })
   const plugin = loadClientPlugin({
-    selection: { provider: 'qoder-intl', model: 'kmodel' },
     remote: {
-      status: async () => buildStatus(),
-      configure: async (patch) => {
-        patches.push({ ...patch })
-        if (typeof patch.contextWindow === 'number') configuredContextWindow = patch.contextWindow
-        return buildStatus()
+      intl: {
+        status: async () => buildStatus(),
+        configure: async (patch) => {
+          patches.push({ ...patch })
+          if (typeof patch.contextWindow === 'number') configuredContextWindow = patch.contextWindow
+          return buildStatus()
+        },
       },
     },
   })

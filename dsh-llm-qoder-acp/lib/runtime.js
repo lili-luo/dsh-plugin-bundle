@@ -252,6 +252,8 @@ export class QoderRuntime {
     tenants = new Map();
     mutex = new KeyedMutex();
     sessionUsage = new Map();
+    /** Cumulative main-purpose credits per DSH session across ACP rebuilds. */
+    sessionCreditsLedger = new Map();
     retirements = new Set();
     activeLogins = new Map();
     cachedIdentities = new Map();
@@ -343,8 +345,8 @@ export class QoderRuntime {
         return accountVisibleModels([...(this.effectiveVisibleModels() ?? [])]);
     }
     /** Live profile of the implicit machine account. */
-    systemProfile() {
-        const profile = this.overrides.systemProfile ?? current(this.host.config.systemProfile);
+    systemProfile(overrides = this.overrides) {
+        const profile = overrides.systemProfile ?? current(this.host.config.systemProfile);
         if (profile === undefined || profile === null)
             return { env: {}, contextWindow: 0, visibleModels: [], priority: 1, weight: 1 };
         return {
@@ -355,16 +357,20 @@ export class QoderRuntime {
             weight: typeof profile.weight === 'number' && Number.isInteger(profile.weight) && profile.weight >= 1 ? profile.weight : 1,
         };
     }
-    resolveLayouts() {
+    resolveLayouts(overrides = this.overrides) {
         return buildLayouts({
             home: this.configDir,
-            accounts: this.overrides.accounts ?? current(this.host.config.accounts) ?? [],
-            useSystemAccount: (this.overrides.useSystemAccount ?? current(this.host.config.useSystemAccount)) !== false,
+            accounts: overrides.accounts ?? current(this.host.config.accounts) ?? [],
+            useSystemAccount: (overrides.useSystemAccount ?? current(this.host.config.useSystemAccount)) !== false,
             systemHome: this.systemHome,
-            systemProfile: this.systemProfile(),
+            systemProfile: this.systemProfile(overrides),
             configSubdir: 'qoder',
             platform: this.host.platform ?? process.platform,
         });
+    }
+    /** Validate the effective account layout without committing overrides or changing the pool. */
+    validateConfiguration(patch) {
+        this.resolveLayouts({ ...this.overrides, ...patch });
     }
     /** Qoder global config directory (`qoder_oauth_creds.json` root) of one account. */
     qoderConfigDir(layout) {
@@ -812,15 +818,17 @@ export class QoderRuntime {
         this.queueCooldowns.set(accountId, until);
         conv.queueSuspected = true;
         this.resetSession(conv);
-        // `resetSession` cleared the pill snapshot; republish a queue-flagged one so
-        // the composer pill keeps showing the risk-control state during cooldown.
+        // Publish a queue-flagged pill snapshot for the cooldown while retaining the
+        // cross-ACP session credits ledger.
         if (conv.purpose === MAIN_PURPOSE && conv.dshSessionId !== undefined) {
             const modelName = this.modelDisplayName(model);
+            const totalCredits = this.sessionCreditsLedger.get(conv.dshSessionId);
             this.sessionUsage.set(conv.dshSessionId, {
                 sessionId: conv.dshSessionId,
                 model,
                 ...modelName !== undefined ? { modelName } : {},
                 contextWindow: this.contextWindowFor(model, accountId),
+                ...totalCredits !== undefined ? { totalCredits } : {},
                 queueSuspected: true,
                 updatedAt: new Date().toISOString(),
             });
@@ -850,7 +858,8 @@ export class QoderRuntime {
         const broken = new Set(this.accountErrors.keys());
         const cooling = (id) => this.isQueueCooling(id) !== undefined || (model !== undefined && this.isRateLimited(id, model));
         const bound = conv.accountId === undefined ? undefined : this.pool.get(conv.accountId);
-        if (bound !== undefined && bound.enabled && !broken.has(bound.id) && !cooling(bound.id))
+        if (bound !== undefined && bound.enabled && !broken.has(bound.id) && !cooling(bound.id)
+            && (model === undefined || this.servesModel(bound.id, model)))
             return bound;
         const liveByAccount = new Map();
         for (const c of this.conversations.values()) {
@@ -951,9 +960,13 @@ export class QoderRuntime {
         }
         if (next.accounts !== undefined)
             next.accounts = next.accounts.map(profile => ({ ...profile }));
-        this.overrides = { ...this.overrides, ...next };
-        if (next.accounts !== undefined || next.useSystemAccount !== undefined || next.systemProfile !== undefined) {
-            this.pool.sync(this.resolveLayouts());
+        const overrides = { ...this.overrides, ...next };
+        const layouts = next.accounts !== undefined || next.useSystemAccount !== undefined || next.systemProfile !== undefined
+            ? this.resolveLayouts(overrides)
+            : undefined;
+        this.overrides = overrides;
+        if (layouts !== undefined) {
+            this.pool.sync(layouts);
             for (const layout of this.pool.list())
                 this.creditsReader.invalidate(layout.id);
             void this.prepareAccounts();
@@ -1230,6 +1243,8 @@ export class QoderRuntime {
         }
         this.conversations.clear();
         this.tenants.clear();
+        this.sessionUsage.clear();
+        this.sessionCreditsLedger.clear();
         await Promise.allSettled([...this.retirements]);
         await this.bridge.close();
     }
@@ -1547,9 +1562,11 @@ export class QoderRuntime {
             responseModelId: undefined,
             workspace: undefined,
             accountId: undefined,
+            accountGate: undefined,
             retiring: false,
             retirement: undefined,
             usageTracker: undefined,
+            creditsHighwater: 0,
             hasExactStepUsage: false,
             observedContextWindow: undefined,
             stderrMark: 0,
@@ -1677,6 +1694,7 @@ export class QoderRuntime {
                 throw new Error('Qoder session setup was aborted');
             conv.sessionId = result.sessionId;
             conv.usageTracker = new TranscriptUsageTracker(resolveSessionTranscriptPath(qoderConfigDir, workspace, result.sessionId));
+            conv.creditsHighwater = 0;
             conv.hasExactStepUsage = false;
             conv.observedContextWindow = undefined;
             conv.configOptions = result.configOptions ?? [];
@@ -1968,6 +1986,10 @@ export class QoderRuntime {
     }
     clearSessionState(conv) {
         this.clearQueueTimer(conv);
+        // Book any final unrecorded ACP credits before dropping the tracker; clearing
+        // the per-ACP high-water mark while keeping the DSH ledger makes repeated
+        // clears and cross-ACP rebuilds idempotent.
+        const totalCredits = this.accountSessionCredits(conv);
         conv.sessionId = undefined;
         conv.serverName = undefined;
         conv.fingerprint = undefined;
@@ -1975,11 +1997,15 @@ export class QoderRuntime {
         conv.knownIds = undefined;
         conv.knownDigests = undefined;
         conv.usageTracker = undefined;
+        conv.creditsHighwater = 0;
         conv.hasExactStepUsage = false;
         conv.observedContextWindow = undefined;
         conv.queueSuspected = false;
         if (conv.purpose === MAIN_PURPOSE && conv.dshSessionId !== undefined) {
-            this.sessionUsage.delete(conv.dshSessionId);
+            const existing = this.sessionUsage.get(conv.dshSessionId);
+            if (existing !== undefined && totalCredits !== undefined && existing.totalCredits !== totalCredits) {
+                this.sessionUsage.set(conv.dshSessionId, { ...existing, totalCredits });
+            }
         }
     }
     removeWorkspacePath(directory) {
@@ -2028,6 +2054,20 @@ export class QoderRuntime {
             this.activeRequestsByAccount.delete(accountId);
         else
             this.activeRequestsByAccount.set(accountId, next);
+    }
+    /** Release the permit currently attached to a gate without closing later reacquisition. */
+    releaseAccountGate(gate) {
+        const release = gate.current;
+        gate.current = undefined;
+        if (release !== undefined)
+            release();
+    }
+    /** Release and close a turn gate; later resume for that turn is refused. */
+    closeAccountGate(conv, gate) {
+        gate.closed = true;
+        this.releaseAccountGate(gate);
+        if (conv.accountGate === gate)
+            conv.accountGate = undefined;
     }
     /** Bounded per-account concurrency admission (`MAX_SESSIONS` on timeout). */
     async acquireAccountSlot(accountId, timeoutMs, signal) {
@@ -2087,9 +2127,12 @@ export class QoderRuntime {
     publishQueueFlag(conv) {
         if (conv.purpose !== MAIN_PURPOSE || conv.dshSessionId === undefined)
             return;
+        const totalCredits = this.sessionCreditsLedger.get(conv.dshSessionId);
         const existing = this.sessionUsage.get(conv.dshSessionId);
         if (existing !== undefined) {
             existing.queueSuspected = conv.queueSuspected;
+            if (totalCredits !== undefined)
+                existing.totalCredits = totalCredits;
             existing.updatedAt = new Date().toISOString();
             return;
         }
@@ -2102,6 +2145,7 @@ export class QoderRuntime {
             model,
             ...modelName !== undefined ? { modelName } : {},
             contextWindow: this.contextWindowFor(model || 'auto', conv.accountId),
+            ...totalCredits !== undefined ? { totalCredits } : {},
             queueSuspected: true,
             updatedAt: new Date().toISOString(),
         });
@@ -2115,17 +2159,32 @@ export class QoderRuntime {
         conv.lastPromptProgressAt = Date.now();
         conv.queueSuspected = false;
         const slotAccount = conv.accountId;
+        const gate = { turn, accountId: slotAccount, current: undefined, closed: false };
+        conv.accountGate = gate;
         void this.acquireAccountSlot(slotAccount, this.admissionTimeoutMs(), signal).then((releaseSlot) => {
-            if (turn.settled || turn.finished || this.disposed || conv.process !== proc || conv.sessionId !== sessionId) {
+            if (gate.closed || turn.settled || turn.finished || this.disposed || conv.turn !== turn || conv.accountGate !== gate || conv.process !== proc || conv.sessionId !== sessionId) {
                 releaseSlot();
+                this.closeAccountGate(conv, gate);
                 if (!turn.settled && !turn.finished) {
                     turn.settled = true;
                     turn.events.push({ kind: 'error', error: new LlmError('Qoder session changed before the prompt started', 'TRANSPORT') });
                 }
                 return;
             }
+            gate.current = releaseSlot;
             this.startQueueTimer(conv, turn);
-            proc.prompt(sessionId, blocks, this.maxIdleMs()).then((result) => {
+            let prompt;
+            try {
+                prompt = proc.prompt(sessionId, blocks, this.maxIdleMs());
+            }
+            catch (error) {
+                turn.settled = true;
+                this.clearQueueTimer(conv);
+                this.closeAccountGate(conv, gate);
+                turn.events.push({ kind: 'error', error: mapError(error, this.site.id) });
+                return;
+            }
+            prompt.then((result) => {
                 turn.settled = true;
                 this.clearQueueTimer(conv);
                 if (conv.queueSuspected) {
@@ -2138,11 +2197,12 @@ export class QoderRuntime {
                 this.clearQueueTimer(conv);
                 turn.events.push({ kind: 'error', error: mapError(error, this.site.id) });
             }).finally(() => {
-                releaseSlot();
+                this.closeAccountGate(conv, gate);
             });
         }, (error) => {
             turn.settled = true;
             this.clearQueueTimer(conv);
+            this.closeAccountGate(conv, gate);
             turn.events.push({ kind: 'error', error: mapError(error, this.site.id) });
         });
     }
@@ -2184,6 +2244,16 @@ export class QoderRuntime {
                         rateLimitFailure = chunk.reason.failure;
                         queueFailure = chunk.reason.failure.isQueueLimit === true;
                     }
+                    if (chunk.reason.kind === 'tool-calls'
+                        && turn.pendingCalls.size > 0
+                        && !turn.finished
+                        && !turn.settled
+                        && isTurnLive(turn)) {
+                        const gate = conv.accountGate;
+                        if (gate !== undefined && gate.turn === turn && !gate.closed) {
+                            this.releaseAccountGate(gate);
+                        }
+                    }
                 }
                 yield chunk;
             }
@@ -2213,11 +2283,34 @@ export class QoderRuntime {
             this.suspendForRateLimit(conv, options.model, rateLimitFailure.providerRetryAfterMs);
         }
     }
+    /**
+     * Book monotonic raw credits of the current ACP session into the cross-rebuild
+     * DSH session ledger: increment = max(0, raw - highwater), highwater = max.
+     * Unknown raw credits never invent a zero entry or overwrite a known total.
+     */
+    accountSessionCredits(conv) {
+        if (conv.purpose !== MAIN_PURPOSE || conv.dshSessionId === undefined)
+            return undefined;
+        const sessionId = conv.dshSessionId;
+        let total = this.sessionCreditsLedger.get(sessionId);
+        const raw = conv.usageTracker?.latestCredits();
+        if (raw !== undefined && Number.isFinite(raw) && raw >= 0) {
+            const previous = conv.creditsHighwater;
+            conv.creditsHighwater = Math.max(previous, raw);
+            const delta = Math.max(0, raw - previous);
+            if (total === undefined || delta > 0) {
+                total = (total ?? 0) + delta;
+                this.sessionCreditsLedger.set(sessionId, total);
+            }
+        }
+        return total;
+    }
     recordUsage(conv, model, effort, update) {
         if (update.size > 0)
             conv.observedContextWindow = Math.round(update.size);
         if (conv.purpose !== MAIN_PURPOSE)
             return;
+        const ledgerCredits = this.accountSessionCredits(conv);
         const contextTokens = Math.round(update.used);
         const cliWindow = Math.round(update.size);
         const declaredWindow = this.contextWindowFor(model, conv.accountId);
@@ -2225,8 +2318,11 @@ export class QoderRuntime {
         if (conv.hasExactStepUsage) {
             if (conv.dshSessionId !== undefined) {
                 const existing = this.sessionUsage.get(conv.dshSessionId);
-                if (existing !== undefined)
+                if (existing !== undefined) {
                     existing.contextWindow = contextWindow;
+                    if (ledgerCredits !== undefined)
+                        existing.totalCredits = ledgerCredits;
+                }
             }
             return;
         }
@@ -2244,7 +2340,7 @@ export class QoderRuntime {
             return;
         const existing = this.sessionUsage.get(sessionId);
         const modelName = this.modelDisplayName(model);
-        const totalCredits = conv.usageTracker?.latestCredits() ?? existing?.totalCredits;
+        const totalCredits = ledgerCredits ?? existing?.totalCredits;
         this.sessionUsage.set(sessionId, {
             ...existing !== undefined ? existing : {},
             sessionId,
@@ -2276,7 +2372,7 @@ export class QoderRuntime {
         const declaredWindow = this.contextWindowFor(model, conv.accountId);
         const contextWindow = cliWindow > 0 ? Math.min(declaredWindow, cliWindow) : declaredWindow;
         const trackerRatio = conv.usageTracker?.latestContextUsageRatio();
-        const trackerCredits = conv.usageTracker?.latestCredits();
+        const ledgerCredits = this.accountSessionCredits(conv);
         const trackerModel = conv.usageTracker?.latestResponseModelId();
         if (trackerModel !== undefined)
             conv.responseModelId = trackerModel;
@@ -2289,15 +2385,16 @@ export class QoderRuntime {
             // Qoder 1.2.4 often zeroes wire input/output token counts while still
             // reporting `total_credits` and `context_usage_ratio`; surface both in
             // `sessionUsage` so the composer pill and popover stay live.
-            if (conv.purpose === MAIN_PURPOSE && (trackerCredits !== undefined || trackerRatio !== undefined)) {
+            if (conv.purpose === MAIN_PURPOSE && (ledgerCredits !== undefined || trackerRatio !== undefined)) {
                 const existing = conv.dshSessionId !== undefined ? this.sessionUsage.get(conv.dshSessionId) : undefined;
+                const totalCredits = ledgerCredits ?? existing?.totalCredits;
                 const contextTokens = trackerRatio !== undefined
                     ? Math.round(trackerRatio * cliWindow)
                     : existing?.contextTokens;
                 const effectiveRatio = contextTokens !== undefined && contextWindow > 0
                     ? Math.min(1, contextTokens / contextWindow)
                     : trackerRatio;
-                if (trackerCredits !== undefined && trackerCredits > 0 && conv.accountId !== undefined) {
+                if (totalCredits !== undefined && totalCredits > 0 && conv.accountId !== undefined) {
                     this.creditsReader.markStaleAfterSpend(conv.accountId);
                 }
                 this.lastTurn = {
@@ -2306,7 +2403,7 @@ export class QoderRuntime {
                     ...contextTokens !== undefined ? { contextTokens } : {},
                     contextWindow,
                     ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
-                    ...trackerCredits !== undefined ? { totalCredits: trackerCredits } : {},
+                    ...totalCredits !== undefined ? { totalCredits } : {},
                     queueSuspected: conv.queueSuspected,
                     at: new Date().toISOString(),
                 };
@@ -2320,7 +2417,7 @@ export class QoderRuntime {
                         contextWindow,
                         ...effectiveRatio !== undefined ? { contextUsageRatio: effectiveRatio } : {},
                         ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
-                        ...trackerCredits !== undefined ? { totalCredits: trackerCredits } : {},
+                        ...totalCredits !== undefined ? { totalCredits } : {},
                         ...conv.accountId !== undefined ? { accountId: conv.accountId } : {},
                         ...accountLabel !== undefined ? { accountLabel } : {},
                         queueSuspected: conv.queueSuspected,
@@ -2343,7 +2440,7 @@ export class QoderRuntime {
             ? Math.min(1, contextTokens / contextWindow)
             : ratio;
         conv.hasExactStepUsage = true;
-        const totalCredits = batch.sample.totalCredits ?? trackerCredits;
+        const totalCredits = ledgerCredits;
         if (totalCredits !== undefined && totalCredits > 0 && conv.accountId !== undefined) {
             this.creditsReader.markStaleAfterSpend(conv.accountId);
         }
@@ -2383,6 +2480,7 @@ export class QoderRuntime {
         return usage;
     }
     async deliverResults(conv, messages, signal) {
+        const aborted = () => signal?.aborted === true;
         const turn = conv.turn;
         const prefix = toolPrefix(conv.serverName);
         const results = new Map();
@@ -2400,8 +2498,8 @@ export class QoderRuntime {
             return false;
         const extraText = extras.length > 0 ? renderTranscript(extras, prefix) : '';
         const pending = [...turn.pendingCalls.values()];
-        turn.pendingCalls.clear();
         if (turn.finished || turn.settled || !isTurnLive(turn)) {
+            turn.pendingCalls.clear();
             for (const call of pending) {
                 call.result.resolve({ content: [{ type: 'text', text: 'The harness restarted this turn; these results are delivered as new input.' }], isError: true });
             }
@@ -2413,13 +2511,72 @@ export class QoderRuntime {
             this.startPrompt(conv, [{ type: 'text', text }], signal);
             return true;
         }
-        conv.process?.touch(conv.sessionId);
+        const gate = conv.accountGate;
+        if (gate === undefined || gate.turn !== turn || gate.closed) {
+            if (conv.turn === turn) {
+                this.dropTurn(conv, 'The Qoder account permit state was lost; rebuilding the turn.');
+                if (!this.disposed)
+                    this.resetSession(conv);
+            }
+            throw new LlmError('Qoder account permit state is unavailable for tool results', 'TRANSPORT');
+        }
+        const proc = conv.process;
+        const sessionId = conv.sessionId;
+        const prepared = [];
         for (const [index, call] of pending.entries()) {
             const message = results.get(call.id);
             const result = await this.toBridgeResult(message.content, prefix, message.isError === true);
             if (index === pending.length - 1 && extraText.length > 0)
                 result.content.push({ type: 'text', text: `\n\n${extraText}` });
-            call.result.resolve(result);
+            prepared.push(result);
+        }
+        if (aborted()) {
+            if (conv.turn === turn)
+                this.dropTurn(conv, 'The harness cancelled this request.');
+            if (!this.disposed)
+                this.resetSession(conv);
+            throw new Error('Qoder tool result delivery was aborted');
+        }
+        if (this.disposed)
+            throw new LlmError('Qoder provider was disposed', 'TRANSPORT');
+        if (gate.closed || turn.settled || turn.finished || !isTurnLive(turn)
+            || conv.accountGate !== gate || proc === undefined || conv.process !== proc || sessionId === undefined || conv.sessionId !== sessionId) {
+            if (conv.turn === turn)
+                return false;
+            throw new LlmError('Qoder conversation changed while resuming tool results', 'TRANSPORT');
+        }
+        const releaseSlot = await this.acquireAccountSlot(gate.accountId, this.admissionTimeoutMs(), signal).catch((error) => {
+            if (conv.turn === turn) {
+                this.dropTurn(conv, aborted() ? 'The harness cancelled this request.' : 'The turn could not be re-admitted before delivering tool results.');
+            }
+            if (!this.disposed)
+                this.resetSession(conv);
+            throw error;
+        });
+        if (this.disposed) {
+            releaseSlot();
+            throw new LlmError('Qoder provider was disposed', 'TRANSPORT');
+        }
+        if (aborted()) {
+            releaseSlot();
+            if (conv.turn === turn)
+                this.dropTurn(conv, 'The harness cancelled this request.');
+            if (!this.disposed)
+                this.resetSession(conv);
+            throw new Error('Qoder tool result delivery was aborted');
+        }
+        if (gate.closed || turn.settled || turn.finished || !isTurnLive(turn)
+            || conv.accountGate !== gate || proc === undefined || conv.process !== proc || sessionId === undefined || conv.sessionId !== sessionId) {
+            releaseSlot();
+            if (conv.turn === turn)
+                return false;
+            throw new LlmError('Qoder conversation changed while resuming tool results', 'TRANSPORT');
+        }
+        gate.current = releaseSlot;
+        proc.touch(sessionId);
+        turn.pendingCalls.clear();
+        for (const [index, call] of pending.entries()) {
+            call.result.resolve(prepared[index]);
         }
         return true;
     }
@@ -2677,16 +2834,12 @@ export function mapError(error, site) {
     if (error instanceof LlmError)
         return error;
     const classified = classifyQoderError(error, site);
-    const f = {
+    const mapped = llmFailure({
         message: classified.message,
         code: classified.code,
         ...classified.status !== undefined ? { status: classified.status } : {},
         ...classified.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: classified.providerRetryAfterMs } : {},
-    };
-    const opts = { cause: error };
-    const mapped = typeof LlmError.fromFailure === 'function'
-        ? LlmError.fromFailure(f, opts)
-        : new LlmError(f.message, f.code, { ...f, ...opts });
+    }, { cause: error });
     if (classified.isQueueLimit === true)
         queueLimitErrors.add(mapped);
     return mapped;

@@ -102,9 +102,9 @@ test('config defaults match the anti-risk posture and volatile helpers read thro
   assert.deepEqual([...MCP_TRANSPORTS], ['auto', 'http', 'stdio'])
   assert.equal(typeof Config, 'function')
   const defaults = typeof Config === 'function' ? Config({}) : {}
-  assert.equal(defaults.site, 'intl')
-  assert.equal(defaults.provider, 'qoder-intl')
-  assert.equal(defaults.displayName, 'Qoder Intl')
+  assert.equal(defaults.site, 'cn')
+  assert.equal(defaults.provider, 'qoder')
+  assert.equal(defaults.displayName, 'Qoder')
   assert.equal(current(defaults.defaultEffort), 'high')
   assert.equal(current(defaults.mcpTransport), 'auto')
   assert.equal(current(defaults.contextWindow), 0)

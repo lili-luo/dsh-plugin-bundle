@@ -1,10 +1,10 @@
 /**
- * DeepSeek Harness primary-model provider for Qoder International (`qoder` Intl).
+ * DeepSeek Harness primary-model provider for Qoder (`qodercn` CN / `qoder` Intl).
  *
  * Drives the local official Qoder CLI over ACP v1 (`--acp`), exposes DSH tools
  * through a loopback MCP bridge, and registers the `qoder` (or configured
  * provider) route with the LLM service. Authentication is the CLI's own login
- * (`qoder login`) or PAT/SAK environment entries; isolated
+ * (`qodercn login` / `qoder login`) or PAT/SAK environment entries; isolated
  * accounts use `QODER*_CONFIG_DIR` plus plain-file credential storage.
  * @module dsh-llm-qoder-acp
  */
