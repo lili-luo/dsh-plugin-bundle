@@ -528,6 +528,19 @@
       },
       "versions": [
         {
+          "version": "0.1.5",
+          "publishTimestamp": 1798129461,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "b97eb018946d11141039d289039e22ae4fed9869",
+            "path": "dsh-llm-qoder-acp"
+          }
+        },
+        {
           "version": "0.1.4",
           "publishTimestamp": 1798128454,
           "engines": {
