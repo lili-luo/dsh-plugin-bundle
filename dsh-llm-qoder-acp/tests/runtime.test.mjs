@@ -997,3 +997,32 @@ test('mapError falls back to the LlmError constructor when LlmError.fromFailure 
     LlmError.fromFailure = original
   }
 })
+
+test('context tier keeps CLI silently unlocked at 1M while scaling declared window, session usage, and occupancy', async () => {
+  const { runtime, argvs } = makeRuntime({ site: 'intl', config: { contextWindow: 512_000 } })
+  const chunks = await collect(runtime.stream({
+    provider: 'qoder-intl',
+    model: 'kmodel_latest',
+    messages: [sys, user('u1', 'USAGE 128000 100 0 0')],
+    sessionId: 'sess-tier',
+  }))
+  assert.equal(finishOf(chunks).reason.kind, 'stop')
+  const flagIdx = argvs[0].indexOf('--context-window')
+  assert.ok(flagIdx >= 0, 'passes --context-window to qoder --acp')
+  assert.equal(argvs[0][flagIdx + 1], '1000000', 'CLI stays silently unlocked at 1M even when 512K tier is chosen')
+  assert.equal(runtime.contextWindowFor('kmodel_latest'), 512_000)
+  assert.equal(runtime.contextWindowFor('efficient'), 200_000)
+  const snap512 = runtime.usage('sess-tier')
+  assert.equal(snap512?.contextWindow, 512_000)
+
+  const st900 = runtime.configure({ contextWindow: 900_000 })
+  assert.equal(st900.configuredContextWindow, 900_000)
+  assert.equal(st900.contextWindows.kmodel_latest, 900_000)
+  assert.equal(runtime.contextWindowFor('efficient'), 200_000)
+  const snap900 = runtime.usage('sess-tier')
+  assert.equal(snap900?.contextWindow, 900_000)
+  if (snap900?.contextTokens !== undefined) {
+    const expectedOcc = Math.max(0, Math.min(1, snap900.contextTokens / 900_000))
+    assert.equal(runtime.contextOccupancy('sess-tier', 'kmodel_latest'), expectedOcc)
+  }
+})

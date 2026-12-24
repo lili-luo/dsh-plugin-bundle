@@ -952,3 +952,64 @@ test('expired or failed pollLogin closes the login panel and surfaces the error'
   assert.match(textOf(view.tree), /登录授权链接已过期/)
   view.unmount()
 })
+
+test('composer model-menu context row offers Auto (1M) / 900K / 512K / 256K and patches contextWindow', async () => {
+  const base = makeSiteFixture('intl')
+  let configuredContextWindow = 0
+  const patches = []
+  const buildStatus = () => ({
+    ...base,
+    configuredContextWindow,
+    contextWindow: configuredContextWindow > 0 ? configuredContextWindow : 1_000_000,
+    contextWindows: {
+      kmodel: configuredContextWindow > 0 ? Math.min(configuredContextWindow, 1_000_000) : 1_000_000,
+      efficient: configuredContextWindow > 0 ? Math.min(configuredContextWindow, 200_000) : 200_000,
+    },
+  })
+  const plugin = loadClientPlugin({
+    selection: { provider: 'qoder-intl', model: 'kmodel' },
+    remote: {
+      status: async () => buildStatus(),
+      configure: async (patch) => {
+        patches.push({ ...patch })
+        if (typeof patch.contextWindow === 'number') configuredContextWindow = patch.contextWindow
+        return buildStatus()
+      },
+    },
+  })
+  plugin.store.setCurrent({ provider: 'qoder-intl', model: 'kmodel' })
+  const slot = plugin.slotOf('conversation.input.model.options', 'qoder-intl-acp-parameters')
+  assert.ok(slot, 'registers model-menu context parameter row for qoder-intl')
+  const view = plugin.mount(slot.Component, slot.meta.inject('sess-ctx'))
+  await flush()
+  await flush()
+  const trigger = findOne(view.tree, (node) => node.tag === 'button' && node.props.role === 'menuitem')
+  assert.ok(trigger, 'renders menuitem trigger for Context')
+  assert.match(textOf(trigger), /上下文/)
+  assert.match(textOf(trigger), /自动 \(1M\)/)
+
+  trigger.props.onClick()
+  await flush()
+  const options = findAll(view.tree, (node) => node.tag === 'button' && node.props.role === 'menuitemradio')
+  assert.deepEqual(options.map((o) => textOf(o)), ['自动 (1M)', '900K', '512K', '256K'])
+
+  options.find((o) => textOf(o) === '900K').props.onClick()
+  await flush()
+  await flush()
+  assert.deepEqual(patches, [{ contextWindow: 900_000 }])
+  const updatedTrigger = findOne(view.tree, (node) => node.tag === 'button' && node.props.role === 'menuitem')
+  assert.match(textOf(updatedTrigger), /900K/)
+
+  // Switching to efficient (200K max) caps the displayed label to 900K → 200K.
+  plugin.store.setCurrent({ provider: 'qoder-intl', model: 'efficient' })
+  await flush()
+  await flush()
+  const effTrigger = findOne(view.tree, (node) => node.tag === 'button' && node.props.role === 'menuitem')
+  assert.match(textOf(effTrigger), /900K → 200K/)
+
+  // Hides completely when a non-Qoder provider is selected.
+  plugin.store.setCurrent({ provider: 'deepseek', model: 'deepseek-v4' })
+  await flush()
+  assert.equal(view.tree, null)
+  view.unmount()
+})

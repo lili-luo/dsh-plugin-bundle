@@ -395,6 +395,7 @@ export interface RuntimeStatus {
   configDir: string
   contextWindow: number
   configuredContextWindow: number
+  contextWindows: Record<string, number>
   defaultEffort: Effort
   mcpTransport: McpTransportMode
   maxConcurrentPerAccount: number
@@ -581,17 +582,19 @@ export class QoderRuntime {
     return this.overrides.contextWindow ?? current(this.host.config.contextWindow) ?? 0
   }
 
-  /** Declared provider context window. */
+  /** Declared provider context window (capped at the largest advertised model window). */
   contextWindow(): number {
+    const maxWindow = this.catalog.maxAdvertisedContextWindow()
     const configured = this.configuredContextWindow()
-    return configured > 0 ? configured : this.catalog.maxAdvertisedContextWindow()
+    return configured > 0 ? Math.min(configured, maxWindow) : maxWindow
   }
 
-  /** Declared context window of one model, honoring account/provider overrides. */
+  /** Declared context window of one model, capped at the model's real window. */
   contextWindowFor(model: string, accountId?: string): number {
+    const modelMax = this.catalog.contextWindowFor(model)
     const layout = accountId === undefined ? undefined : this.pool.get(accountId)
     const configured = layout === undefined ? this.configuredContextWindow() : this.accountContextWindow(layout)
-    return configured > 0 ? configured : this.catalog.contextWindowFor(model)
+    return configured > 0 ? Math.min(configured, modelMax) : modelMax
   }
 
   /** Effort one model will actually run at. */
@@ -1240,6 +1243,18 @@ export class QoderRuntime {
     if (cached !== undefined) {
       this.catalog.observe(cached, this.host.config.hiddenModels, this.effectiveVisibleModels())
     }
+    if (next.contextWindow !== undefined || next.accounts !== undefined || next.systemProfile !== undefined) {
+      for (const [sid, entry] of this.sessionUsage) {
+        const nextWindow = this.contextWindowFor(entry.model, entry.accountId)
+        this.sessionUsage.set(sid, {
+          ...entry,
+          contextWindow: nextWindow,
+          ...entry.contextTokens !== undefined && nextWindow > 0
+            ? { contextUsageRatio: Math.min(1, entry.contextTokens / nextWindow) }
+            : {},
+        })
+      }
+    }
     this.host.onModelsChanged()
     return this.status()
   }
@@ -1252,7 +1267,7 @@ export class QoderRuntime {
   /**
    * Authoritative context occupancy fraction in [0, 1] for DSH's context meter
    * and auto-compaction trigger, derived from Qoder's `context_usage_ratio` or
-   * exact step token counts when the main ACP session is live on `model`.
+   * exact step token counts scaled against the user's declared window tier.
    */
   contextOccupancy(sessionId: string, model: string): number | undefined {
     const conv = this.conversations.get(`${sessionId}|${MAIN_PURPOSE}`)
@@ -1260,12 +1275,19 @@ export class QoderRuntime {
       || conv.opening || conv.turn !== undefined || conv.model !== model) {
       return undefined
     }
-    const ratio = conv.usageTracker?.latestContextUsageRatio()
-    if (ratio !== undefined && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1) return ratio
+    const effectiveWindow = this.contextWindowFor(model, conv.accountId)
     const snap = this.sessionUsage.get(sessionId)
     if (snap !== undefined && snap.model === model
-      && snap.contextTokens !== undefined && snap.contextWindow !== undefined && snap.contextWindow > 0) {
-      return Math.max(0, Math.min(1, snap.contextTokens / snap.contextWindow))
+      && snap.contextTokens !== undefined && effectiveWindow > 0) {
+      return Math.max(0, Math.min(1, snap.contextTokens / effectiveWindow))
+    }
+    const ratio = conv.usageTracker?.latestContextUsageRatio()
+    if (ratio !== undefined && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1) {
+      const cliWindow = conv.observedContextWindow ?? this.catalog.contextWindowFor(model)
+      if (cliWindow > 0 && effectiveWindow > 0) {
+        return Math.max(0, Math.min(1, (ratio * cliWindow) / effectiveWindow))
+      }
+      return ratio
     }
     return undefined
   }
@@ -1362,6 +1384,9 @@ export class QoderRuntime {
 
   /** Current status for diagnostics and settings surfaces. */
   status(): RuntimeStatus {
+    const listed = this.catalog.list()
+    const contextWindows: Record<string, number> = {}
+    for (const model of listed) contextWindows[model.id] = this.contextWindowFor(model.id)
     return {
       site: this.site.id,
       provider: this.host.config.provider,
@@ -1373,11 +1398,12 @@ export class QoderRuntime {
       configDir: this.configDir,
       contextWindow: this.contextWindow(),
       configuredContextWindow: this.configuredContextWindow(),
+      contextWindows,
       defaultEffort: this.defaultEffort(),
       mcpTransport: this.mcpTransport(),
       maxConcurrentPerAccount: this.maxConcurrentPerAccount(),
       rotateOnRateLimit: this.rotateOnRateLimit(),
-      models: this.catalog.list().map(model => ({ id: model.id, name: model.name, credits: model.credits })),
+      models: listed.map(model => ({ id: model.id, name: model.name, credits: model.credits })),
       availableModels: this.catalog.available().map(model => ({ id: model.id, name: model.name, enabled: model.enabled })),
       visibleModels: this.providerVisible(),
       accounts: this.accounts(),
@@ -1886,11 +1912,12 @@ export class QoderRuntime {
       conv.serverName = serverName
       conv.advertisedTools = [...tools]
       conv.fingerprint = this.fingerprint(system, tools)
-      const requestedContextWindow = this.accountContextWindow(account) > 0
-        ? this.accountContextWindow(account)
-        : DEFAULT_CONTEXT_WINDOW
+      // Always keep Qoder CLI silently unlocked at 1M (`--context-window 1000000`)
+      // because Qoder 1.2.4 only accepts 200K/1M on `--context-window` (any
+      // intermediate value like 900K/512K/256K is rejected back to 200K). The
+      // user's selected context tier governs DSH's declared window and compaction.
       const proc = new AcpProcess({
-        argv: buildAcpArgv(this.binary as string, serverName, requestedContextWindow),
+        argv: buildAcpArgv(this.binary as string, serverName, DEFAULT_CONTEXT_WINDOW),
         cwd: workspace,
         spawn: this.host.spawnAcp,
         clientVersion: CLIENT_VERSION,
@@ -2446,7 +2473,9 @@ export class QoderRuntime {
     if (update.size > 0) conv.observedContextWindow = Math.round(update.size)
     if (conv.purpose !== MAIN_PURPOSE) return
     const contextTokens = Math.round(update.used)
-    const contextWindow = Math.round(update.size)
+    const cliWindow = Math.round(update.size)
+    const declaredWindow = this.contextWindowFor(model, conv.accountId)
+    const contextWindow = cliWindow > 0 ? Math.min(declaredWindow, cliWindow) : declaredWindow
     if (conv.hasExactStepUsage) {
       if (conv.dshSessionId !== undefined) {
         const existing = this.sessionUsage.get(conv.dshSessionId)
@@ -2488,7 +2517,9 @@ export class QoderRuntime {
       await delay(25)
       batch = conv.usageTracker?.consumeStepBatch()
     }
-    const contextWindow = conv.observedContextWindow ?? this.contextWindowFor(model, conv.accountId)
+    const cliWindow = conv.observedContextWindow ?? this.catalog.contextWindowFor(model)
+    const declaredWindow = this.contextWindowFor(model, conv.accountId)
+    const contextWindow = cliWindow > 0 ? Math.min(declaredWindow, cliWindow) : declaredWindow
     const trackerRatio = conv.usageTracker?.latestContextUsageRatio()
     const trackerCredits = conv.usageTracker?.latestCredits()
     const trackerModel = conv.usageTracker?.latestResponseModelId()
@@ -2506,8 +2537,11 @@ export class QoderRuntime {
       if (conv.purpose === MAIN_PURPOSE && (trackerCredits !== undefined || trackerRatio !== undefined)) {
         const existing = conv.dshSessionId !== undefined ? this.sessionUsage.get(conv.dshSessionId) : undefined
         const contextTokens = trackerRatio !== undefined
-          ? Math.round(trackerRatio * contextWindow)
+          ? Math.round(trackerRatio * cliWindow)
           : existing?.contextTokens
+        const effectiveRatio = contextTokens !== undefined && contextWindow > 0
+          ? Math.min(1, contextTokens / contextWindow)
+          : trackerRatio
         if (trackerCredits !== undefined && trackerCredits > 0 && conv.accountId !== undefined) {
           this.creditsReader.markStaleAfterSpend(conv.accountId)
         }
@@ -2529,7 +2563,7 @@ export class QoderRuntime {
             ...modelName !== undefined ? { modelName } : {},
             ...contextTokens !== undefined ? { contextTokens } : {},
             contextWindow,
-            ...trackerRatio !== undefined ? { contextUsageRatio: trackerRatio } : {},
+            ...effectiveRatio !== undefined ? { contextUsageRatio: effectiveRatio } : {},
             ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
             ...trackerCredits !== undefined ? { totalCredits: trackerCredits } : {},
             ...conv.accountId !== undefined ? { accountId: conv.accountId } : {},
@@ -2549,8 +2583,10 @@ export class QoderRuntime {
     const ratio = batch.sample.contextUsageRatio ?? trackerRatio
     const contextTokens = rawContextTokens > 0
       ? rawContextTokens
-      : (ratio !== undefined ? Math.round(ratio * contextWindow) : 0)
-    const effectiveRatio = ratio ?? (contextWindow > 0 ? Math.min(1, contextTokens / contextWindow) : undefined)
+      : (ratio !== undefined ? Math.round(ratio * cliWindow) : 0)
+    const effectiveRatio = contextWindow > 0
+      ? Math.min(1, contextTokens / contextWindow)
+      : ratio
     conv.hasExactStepUsage = true
     const totalCredits = batch.sample.totalCredits ?? trackerCredits
     if (totalCredits !== undefined && totalCredits > 0 && conv.accountId !== undefined) {

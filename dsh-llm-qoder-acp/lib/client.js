@@ -1682,6 +1682,11 @@ window.__ModuleLoader__.load({
       }
       return {
         status: () => call('status'),
+        statusNow: () => {
+          const service = resolveRemoteService(scope, serviceName, 'status')
+          if (!service) return Promise.resolve(undefined)
+          return Promise.resolve(service.status()).then(unwrap)
+        },
         usage: (sessionId) => call('usage', { sessionId }),
         credits: (request) => call('credits', request && typeof request === 'object' ? request : {}),
         warmup: () => call('warmup'),
@@ -1692,6 +1697,40 @@ window.__ModuleLoader__.load({
         pollLogin: (request) => call('pollLogin', request),
         cancelLogin: (request) => call('cancelLogin', request),
       }
+    }
+
+    function createSettingsStore(provider) {
+      let current = {
+        provider,
+        configuredContextWindow: 0,
+        contextWindow: 1_000_000,
+        contextWindows: {},
+      }
+      let listeners = []
+      return {
+        get current() { return current },
+        getSnapshot: () => current,
+        subscribe: (fn) => {
+          listeners = listeners.concat([fn])
+          return () => { listeners = listeners.filter((item) => item !== fn) }
+        },
+        set: (next) => {
+          current = next
+          const snapshot = listeners.slice()
+          for (let i = 0; i < snapshot.length; i += 1) snapshot[i]()
+        },
+      }
+    }
+
+    function rememberSettings(store, status) {
+      if (!store || !status || typeof status !== 'object') return
+      const prev = store.current || {}
+      store.set({
+        provider: typeof status.provider === 'string' && status.provider.length > 0 ? status.provider : prev.provider,
+        configuredContextWindow: Number.isFinite(Number(status.configuredContextWindow)) ? Number(status.configuredContextWindow) : (prev.configuredContextWindow || 0),
+        contextWindow: Number(status.contextWindow) > 0 ? Number(status.contextWindow) : (prev.contextWindow || 1_000_000),
+        contextWindows: status.contextWindows && typeof status.contextWindows === 'object' ? status.contextWindows : (prev.contextWindows || {}),
+      })
     }
 
     const tokens = (n) => {
@@ -1806,7 +1845,10 @@ window.__ModuleLoader__.load({
       '.dsh-qdr-row[data-interactive="true"] .dsh-qdr-value{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '.dsh-qdr-chevron{flex:0 0 auto;width:12px;height:12px;color:var(--dsw-alias-menu-icon);transition:transform 120ms ease}',
       '.dsh-qdr-options{display:flex;flex-direction:column}',
+      '.dsh-qdr-options-menu{display:flex;flex-direction:column;margin:2px 0 4px 10px;padding-left:6px;border-left:0.5px solid var(--dsw-alias-border-l2,color-mix(in srgb,currentColor 14%,transparent))}',
       '.dsh-qdr-option{padding-left:20px}',
+      '.dsh-qdr-options-menu .dsh-qdr-option{min-height:30px;padding-left:10px}',
+      '.dsh-qdr-option .dsh-qdr-value{display:inline-flex;justify-content:flex-end;align-items:center}',
       '.dsh-qdr-check{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--dsw-alias-label-primary)}',
       '.dsh-qdr-meter{display:inline-flex;align-items:center;gap:7px;justify-content:flex-end;font-variant-numeric:tabular-nums}',
       '.dsh-qdr-bar,.dsh-qdr-bar-fill{border-radius:999px;corner-shape:round}',
@@ -1885,6 +1927,61 @@ window.__ModuleLoader__.load({
           'stroke-linecap': 'round', 'stroke-linejoin': 'round',
         })))
 
+    function useDismissOpenKey(openKey, setOpenKey, rootRef, buttonRefsByKey) {
+      React.useEffect(() => {
+        if (openKey === null) return undefined
+        const doc = typeof document === 'undefined' ? undefined : document
+        if (!doc || typeof doc.addEventListener !== 'function') return undefined
+        const onPointerDown = (e) => {
+          const root = rootRef.current
+          if (!root) return
+          const inside = typeof root.contains === 'function' ? root.contains(e.target) : root === e.target
+          if (!inside) setOpenKey(null)
+        }
+        const onDocKeyDown = (e) => {
+          if (e.key === 'Escape') {
+            if (typeof e.preventDefault === 'function') e.preventDefault()
+            if (typeof e.stopPropagation === 'function') e.stopPropagation()
+            if (buttonRefsByKey && buttonRefsByKey[openKey] && buttonRefsByKey[openKey].current) {
+              const root = rootRef.current
+              const activeEl = doc.activeElement || null
+              if (root && activeEl && typeof root.contains === 'function' && root.contains(activeEl)) {
+                if (typeof buttonRefsByKey[openKey].current.focus === 'function') buttonRefsByKey[openKey].current.focus()
+              }
+            }
+            setOpenKey(null)
+          }
+        }
+        doc.addEventListener('pointerdown', onPointerDown)
+        doc.addEventListener('keydown', onDocKeyDown, true)
+        return () => {
+          doc.removeEventListener('pointerdown', onPointerDown)
+          doc.removeEventListener('keydown', onDocKeyDown, true)
+        }
+      }, [openKey])
+    }
+
+    const CONTEXT_TIERS = [0, 900_000, 512_000, 256_000]
+    const windowOptions = (snapshot, model) => {
+      const requested = snapshot && Number.isFinite(Number(snapshot.configuredContextWindow)) ? Number(snapshot.configuredContextWindow) : 0
+      const perModel = model && snapshot && snapshot.contextWindows ? Number(snapshot.contextWindows[model]) : 0
+      const effective = perModel > 0 ? perModel : (snapshot && Number(snapshot.contextWindow) > 0 ? Number(snapshot.contextWindow) : 1_000_000)
+      const autoLabel = t('Auto', '自动')
+      const values = CONTEXT_TIERS.slice()
+      if (requested > 0 && values.indexOf(requested) === -1) values.push(requested)
+      return values.map((value) => {
+        if (value === 0) {
+          const autoCap = perModel > 0 && requested === 0 ? perModel : (model === 'efficient' ? 200_000 : 1_000_000)
+          return { value, label: `${autoLabel} (${tokens(autoCap)})` }
+        }
+        let label = tokens(value)
+        if (value === requested && effective > 0 && effective < value) {
+          label = `${label} → ${tokens(effective)}`
+        }
+        return { value, label }
+      })
+    }
+
     /** One live setting row, expanding its choices inline. */
     function ChoiceRow(props) {
       const [innerOpen, setInnerOpen] = React.useState(false)
@@ -1898,9 +1995,12 @@ window.__ModuleLoader__.load({
         }
       }
       const current = props.options.find((option) => option.value === props.value)
+      const menu = props.menu === true
       return h('div', { className: 'dsh-qdr-list' },
         h('button', {
           type: 'button',
+          ref: props.buttonRef || undefined,
+          ...(menu ? { role: 'menuitem' } : {}),
           'aria-expanded': isOpen,
           'aria-label': `${props.label} ${current ? current.label : ''}`.trim(),
           disabled: props.disabled,
@@ -1911,10 +2011,14 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-qdr-label' }, props.label),
           h('span', { className: 'dsh-qdr-value' }, current ? current.label : '—'),
           chevron(isOpen)),
-        isOpen ? h('div', { className: 'dsh-qdr-options' },
+        isOpen ? h('div', {
+          className: menu ? 'dsh-qdr-options-menu' : 'dsh-qdr-options',
+          ...(menu ? { style: { maxHeight: 'min(168px, 38vh)', overflowY: 'auto' } } : {}),
+        },
           ...props.options.map((option) => h('button', {
             key: String(option.value),
             type: 'button',
+            ...(menu ? { role: 'menuitemradio' } : {}),
             'aria-checked': option.value === props.value,
             disabled: props.disabled,
             className: 'dsh-qdr-row dsh-qdr-option',
@@ -1947,6 +2051,10 @@ window.__ModuleLoader__.load({
 
     function UsagePill(props) {
       const state = useStore(props.store)
+      const fallbackSettingsStore = React.useRef(null)
+      if (!fallbackSettingsStore.current) fallbackSettingsStore.current = createSettingsStore(props.provider || 'qoder-intl')
+      const settingsSnap = useStore(props.settingsStore || fallbackSettingsStore.current)
+      const configuredWindow = settingsSnap ? settingsSnap.configuredContextWindow : 0
       const selection = state && state.current
       const provider = props.provider || 'qoder'
       const label = props.label || 'Qoder'
@@ -2004,6 +2112,15 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setUsage(null)
       }, [props.sessionId])
+
+      const prevWindowRef = React.useRef(configuredWindow)
+      React.useEffect(() => {
+        if (prevWindowRef.current === configuredWindow) return undefined
+        prevWindowRef.current = configuredWindow
+        if (!active) return undefined
+        void refreshUsage()
+        return undefined
+      }, [active, configuredWindow, refreshUsage])
 
       React.useEffect(() => {
         if (!active) { setOpen(false); return undefined }
@@ -2290,12 +2407,13 @@ window.__ModuleLoader__.load({
       }, [props.client])
       const syncStatus = React.useCallback((next, forceCredits) => {
         setStatus(next)
+        rememberSettings(props.settingsStore, next)
         if (hasSignedInAccount(next)) {
           void loadCredits(forceCredits === true)
         } else {
           setCredits(null)
         }
-      }, [loadCredits])
+      }, [loadCredits, props.settingsStore])
       const load = React.useCallback(async (warm) => {
         setBusy(true)
         try {
@@ -2440,6 +2558,70 @@ window.__ModuleLoader__.load({
         error ? h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null)
     }
 
+    /**
+     * Composer model-menu parameter row: lets users pick their preferred DSH
+     * context-window tier (`自动 (1M)` / `900K` / `512K` / `256K`) right inside
+     * the model selector while Qoder CLI stays silently unlocked at 1M.
+     */
+    function ModelParameterRows(props) {
+      const state = useStore(props.directory.store)
+      const selection = state && state.current
+      const settings = useStore(props.settingsStore)
+      const active = !!selection && selection.provider === props.provider
+      const [busy, setBusy] = React.useState(false)
+      const [openKey, setOpenKey] = React.useState(null)
+      const rootRef = React.useRef(null)
+      const contextButtonRef = React.useRef(null)
+      React.useEffect(() => {
+        if (!active || busy || typeof props.client.statusNow !== 'function') return undefined
+        let live = true
+        const current = props.settingsStore.current
+        props.client.statusNow().then((s) => {
+          if (live && current === props.settingsStore.current) rememberSettings(props.settingsStore, s)
+        }).catch(() => { /* keep last observation */ })
+        return () => { live = false }
+      }, [active, selection && selection.model, openKey, busy, props.client, props.settingsStore])
+      React.useEffect(() => {
+        if (!active || props.locked) setOpenKey(null)
+      }, [active, props.locked])
+      const buttonRefs = React.useRef({ context: contextButtonRef }).current
+      useDismissOpenKey(openKey, setOpenKey, rootRef, buttonRefs)
+      if (!active) return null
+      const onKeyDown = (e) => {
+        if (openKey !== null && e.key === 'Escape') {
+          if (typeof e.preventDefault === 'function') e.preventDefault()
+          if (typeof e.stopPropagation === 'function') e.stopPropagation()
+          if (contextButtonRef.current && typeof contextButtonRef.current.focus === 'function') {
+            contextButtonRef.current.focus()
+          }
+          setOpenKey(null)
+        }
+      }
+      const fail = (message) => { if (typeof props.reportFailure === 'function') props.reportFailure(message) }
+      const apply = (patch) => {
+        if (props.locked || busy) return
+        setBusy(true)
+        props.client.configure(patch).then((s) => {
+          rememberSettings(props.settingsStore, s)
+        }, (err) => {
+          fail(err instanceof Error ? err.message : String(err))
+        }).finally(() => setBusy(false))
+      }
+      const model = selection && selection.model
+      return h('div', { className: 'dsh-qdr-list', ref: rootRef, onKeyDown },
+        h(ChoiceRow, {
+          menu: true,
+          label: t('Context', '上下文'),
+          options: windowOptions(settings, model),
+          value: settings ? settings.configuredContextWindow : 0,
+          disabled: props.locked || busy,
+          open: openKey === 'context',
+          onToggle: (next) => setOpenKey(next ? 'context' : null),
+          buttonRef: contextButtonRef,
+          onChange: (v) => apply({ contextWindow: v }),
+        }))
+    }
+
     return {
       name: PACKAGE,
       inject: ['slots', 'remote'],
@@ -2448,12 +2630,13 @@ window.__ModuleLoader__.load({
         ctx.effect(() => { ensureStyles() }, 'qoder-acp: row styles')
         for (const instance of INSTANCES) {
           const client = makeClient(ctx, instance.service)
+          const settingsStore = createSettingsStore(instance.provider)
           ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
             name: 'settings.section',
             id: instance.sectionId,
             order: instance.order,
             label: () => instance.label,
-            inject: () => ({ client, label: instance.label, cliName: instance.cliName }),
+            inject: () => ({ client, label: instance.label, cliName: instance.cliName, settingsStore }),
           }, SettingsCard)), `qoder-acp: settings section ${instance.provider}`)
           ctx.effect(() => ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register({
             name: 'settings.models.provider-card',
@@ -2471,8 +2654,25 @@ window.__ModuleLoader__.load({
                 sessionId,
                 provider: instance.provider,
                 label: instance.label,
+                settingsStore,
               }),
             }, UsagePill)), `qoder-acp: usage pill ${instance.provider}`)
+            const parameters = 'conversation.input.model.parameters'
+            const menuSlot = typeof scope.slots.spec === 'function' && scope.slots.spec(parameters)
+              ? parameters
+              : 'conversation.input.model.options'
+            scope.effect(() => scope.slots.inject(menuSlot, () => scope.slots.register({
+              name: menuSlot,
+              id: `${instance.sectionId}-parameters`,
+              order: instance.provider === 'qoder' ? 100 : 101,
+              inject: (sessionId) => ({
+                directory: scope.modelDirectories.directoryFor(sessionId),
+                client,
+                sessionId,
+                provider: instance.provider,
+                settingsStore,
+              }),
+            }, ModelParameterRows)), `qoder-acp: model parameter rows ${instance.provider}`)
           })
         }
       },

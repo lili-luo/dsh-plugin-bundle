@@ -509,7 +509,7 @@ export class ModelCatalog {
             name: id,
             modelId: id,
             credits: '',
-            contextWindow: DEFAULT_CONTEXT_WINDOW,
+            contextWindow: KNOWN_MODEL_CONTEXT_WINDOWS[id] ?? DEFAULT_CONTEXT_WINDOW,
             supportsImages: true,
             effortValues: [],
         };
