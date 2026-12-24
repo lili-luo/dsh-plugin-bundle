@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Qoder Intl 模型接入（ACP）",
+    "description": "DSH 主模型提供方：经 ACP v1 驱动本地官方 Qoder 国际版 CLI（`qoder --acp`），使用回环 HTTP/stdio MCP 调用 DSH 自有工具，显示模型倍率徽标与 `/usage` 剩余额度，支持无头授权链接登录、`QODER_CONFIG_DIR` 多账号隔离与 10605 防风控护栏。"
+  }
+}

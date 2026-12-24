@@ -1,0 +1,344 @@
+{
+  "source": "manual live probe of `qodercn --acp` and `qoder --acp` 1.2.4 on 2026-12-24; shapes sanitized (session ids, account ids, and paths replaced with placeholders)",
+  "collectedAt": "2026-12-24T14:40:00+08:00",
+  "cli": "qodercn",
+  "cliVersion": "1.2.4",
+  "spawn": ["<BINARY>", "--acp"],
+  "initializeCn": {
+    "protocolVersion": 1,
+    "authMethods": [
+      {
+        "id": "qoderclicn-login",
+        "name": "Use qoderclicn login",
+        "description": "Use your existing qoderclicn login for this agent. If needed, sign in from qoderclicn first."
+      }
+    ],
+    "agentInfo": {
+      "name": "qoder-cli-cn",
+      "title": "Qoder CLI CN",
+      "version": "1.2.4"
+    },
+    "agentCapabilities": {
+      "loadSession": true,
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "list": {},
+        "resume": {}
+      },
+      "promptCapabilities": {
+        "image": true,
+        "embeddedContext": true
+      },
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "_meta": {
+        "qoder": {
+          "promptQueueing": true
+        }
+      }
+    }
+  },
+  "initializeIntl": {
+    "protocolVersion": 1,
+    "authMethods": [
+      {
+        "id": "qodercli-login",
+        "name": "Use qodercli login",
+        "description": "Use your existing qodercli login for this agent. If needed, sign in from qodercli first."
+      }
+    ],
+    "agentInfo": {
+      "name": "qoder-cli",
+      "title": "Qoder CLI",
+      "version": "1.2.4"
+    },
+    "agentCapabilities": {
+      "loadSession": true,
+      "sessionCapabilities": {
+        "additionalDirectories": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "list": {},
+        "resume": {}
+      },
+      "promptCapabilities": {
+        "image": true,
+        "embeddedContext": true
+      },
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "_meta": {
+        "qoder": {
+          "promptQueueing": true
+        }
+      }
+    }
+  },
+  "unauthenticatedSessionNewError": {
+    "code": -32000,
+    "message": "Authentication required: Authentication is required."
+  },
+  "sessionNewAuthenticated": {
+    "sessionId": "<SESSION_ID>",
+    "models": {
+      "currentModelId": "auto",
+      "availableModels": [
+        {
+          "modelId": "auto",
+          "name": "Auto",
+          "description": "Automatic model selection",
+          "_meta": {
+            "supportsImages": true,
+            "supportsReasoning": true,
+            "credits": "x1.00 credits",
+            "maxInputTokens": 200000,
+            "effortOptions": [
+              { "value": "low", "name": "Low" },
+              { "value": "medium", "name": "Medium" },
+              { "value": "high", "name": "High" },
+              { "value": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "modelId": "qmodel_latest",
+          "name": "Qwen3.5-Coder-Plus",
+          "description": "Qoder flagship model",
+          "_meta": {
+            "supportsImages": true,
+            "supportsReasoning": true,
+            "credits": "x1.20 credits",
+            "maxInputTokens": 200000,
+            "effortOptions": [
+              { "value": "low", "name": "Low" },
+              { "value": "medium", "name": "Medium" },
+              { "value": "high", "name": "High" },
+              { "value": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "modelId": "kmodel_latest",
+          "name": "Kimi-K3",
+          "description": "Long-context model",
+          "_meta": {
+            "supportsImages": true,
+            "supportsReasoning": true,
+            "credits": "x1.60 credits",
+            "maxInputTokens": 1000000,
+            "effortOptions": [
+              { "value": "low", "name": "Low" },
+              { "value": "medium", "name": "Medium" },
+              { "value": "high", "name": "High" },
+              { "value": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "modelId": "mmodel_latest",
+          "name": "MiniMax-M2",
+          "description": "Fast reasoning model",
+          "_meta": {
+            "supportsImages": false,
+            "supportsReasoning": true,
+            "credits": "x0.80 credits",
+            "maxInputTokens": 128000,
+            "effortOptions": [
+              { "value": "low", "name": "Low" },
+              { "value": "medium", "name": "Medium" },
+              { "value": "high", "name": "High" }
+            ]
+          }
+        },
+        {
+          "modelId": "fast",
+          "name": "Fast",
+          "description": "Low-latency model",
+          "_meta": {
+            "supportsImages": true,
+            "supportsReasoning": false,
+            "credits": "x0.50 credits",
+            "maxInputTokens": 128000,
+            "effortOptions": []
+          }
+        }
+      ]
+    },
+    "configOptions": [
+      {
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "description": "Controls the agent mode for this session",
+        "currentValue": "default",
+        "options": [
+          { "value": "default", "name": "Default" },
+          { "value": "plan", "name": "Plan" }
+        ]
+      },
+      {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "description": "Select the AI model to use for this session",
+        "currentValue": "auto",
+        "options": [
+          { "value": "auto", "name": "Auto", "description": "Automatic model selection" },
+          { "value": "qmodel_latest", "name": "Qwen3.5-Coder-Plus", "description": "Qoder flagship model" },
+          { "value": "kmodel_latest", "name": "Kimi-K3", "description": "Long-context model" },
+          { "value": "mmodel_latest", "name": "MiniMax-M2", "description": "Fast reasoning model" },
+          { "value": "fast", "name": "Fast", "description": "Low-latency model" }
+        ]
+      },
+      {
+        "id": "reasoning_effort",
+        "name": "Reasoning effort",
+        "category": "thought_level",
+        "type": "select",
+        "description": "Choose reasoning effort level for this session",
+        "currentValue": "medium",
+        "options": [
+          { "value": "low", "name": "Low" },
+          { "value": "medium", "name": "Medium" },
+          { "value": "high", "name": "High" },
+          { "value": "max", "name": "Max" }
+        ]
+      }
+    ]
+  },
+  "modelSwitch": {
+    "method": "session/set_config_option",
+    "params": {
+      "sessionId": "<SESSION_ID>",
+      "configId": "model",
+      "value": "kmodel_latest"
+    },
+    "result": {
+      "configOptions": [
+        {
+          "id": "model",
+          "category": "model",
+          "type": "select",
+          "currentValue": "kmodel_latest",
+          "options": [
+            { "value": "auto", "name": "Auto" },
+            { "value": "qmodel_latest", "name": "Qwen3.5-Coder-Plus" },
+            { "value": "kmodel_latest", "name": "Kimi-K3" },
+            { "value": "mmodel_latest", "name": "MiniMax-M2" },
+            { "value": "fast", "name": "Fast" }
+          ]
+        },
+        {
+          "id": "reasoning_effort",
+          "category": "thought_level",
+          "type": "select",
+          "currentValue": "medium",
+          "options": [
+            { "value": "low", "name": "Low" },
+            { "value": "medium", "name": "Medium" },
+            { "value": "high", "name": "High" },
+            { "value": "max", "name": "Max" }
+          ]
+        }
+      ]
+    },
+    "readBack": "configOptions.find(o => o.id === 'reasoning_effort').currentValue === requested effort value"
+  },
+  "permissionRequestCn": {
+    "sessionId": "<SESSION_ID>",
+    "toolCall": {
+      "toolCallId": "<TOOL_CALL_ID>",
+      "title": "mcp__dsh_0123456789abcdef__read_file",
+      "kind": "read",
+      "rawInput": { "path": "/tmp/demo.txt" },
+      "_meta": {
+        "qodercn": {
+          "toolName": "mcp__dsh_0123456789abcdef__read_file"
+        }
+      }
+    },
+    "options": [
+      { "optionId": "proceed_once", "name": "Allow once", "kind": "allow_once" },
+      { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" }
+    ]
+  },
+  "permissionRequestIntl": {
+    "sessionId": "<SESSION_ID>",
+    "toolCall": {
+      "toolCallId": "<TOOL_CALL_ID>",
+      "title": "mcp__dsh_0123456789abcdef__read_file",
+      "kind": "read",
+      "rawInput": { "path": "/tmp/demo.txt" },
+      "_meta": {
+        "qoder": {
+          "toolName": "mcp__dsh_0123456789abcdef__read_file"
+        }
+      }
+    },
+    "options": [
+      { "optionId": "proceed_once", "name": "Allow once", "kind": "allow_once" },
+      { "optionId": "cancel", "name": "Cancel", "kind": "reject_once" }
+    ]
+  },
+  "promptResultWithQuota": {
+    "stopReason": "end_turn",
+    "usage": {
+      "inputTokens": 1820,
+      "outputTokens": 240,
+      "totalTokens": 2060,
+      "cachedReadTokens": 1024,
+      "cachedWriteTokens": 64
+    },
+    "_meta": {
+      "quota": {
+        "token_count": 2060,
+        "model_usage": {
+          "kmodel_latest": {
+            "input_tokens": 1820,
+            "output_tokens": 240,
+            "cache_read_tokens": 1024,
+            "cache_write_tokens": 64,
+            "credits": 0.42
+          }
+        },
+        "total_credits": 12.5
+      }
+    }
+  },
+  "promptResultQueue": {
+    "error": {
+      "code": -32000,
+      "message": "Model queue wait failed",
+      "data": {
+        "code": "queue_failed",
+        "bizCode": 10605,
+        "status": 10605
+      }
+    },
+    "stopReasonRefusal": {
+      "stopReason": "refusal",
+      "_meta": {
+        "qoder": {
+          "errorCode": "10605",
+          "errorMessage": "10605 queue_failed: 当前模型排队人数过多，请稍后重试"
+        }
+      }
+    }
+  },
+  "queueLimitError": {
+    "code": 10605,
+    "codeName": "queue_failed",
+    "httpStatus": 403,
+    "message": "Model queue wait failed: 10605 queue_failed"
+  }
+}

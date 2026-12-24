@@ -3,4 +3,5 @@ packages:
   - dsh-llm-devin-acp
   - dsh-llm-dumate
   - dsh-mistral-pool
+  - dsh-llm-qoder-acp
   - dsh-tokenscope

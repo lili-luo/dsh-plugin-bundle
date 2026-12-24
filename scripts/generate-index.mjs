@@ -72,6 +72,7 @@ const PREFERRED_ORDER = [
   'dsh-llm-devin-acp',
   'dsh-llm-dumate',
   'dsh-mistral-pool',
+  'dsh-llm-qoder-acp',
 ]
 
 const PLUGIN_TAXONOMY = {
@@ -92,6 +93,7 @@ const PLUGIN_TAXONOMY = {
     category: 'llm-provider',
     labels: ['acp', 'multi-account', 'proxy'],
   },
+  'dsh-llm-qoder-acp': { category: 'llm-provider', labels: ['acp', 'multi-account', 'quota'] },
 }
 
 const MIME_BY_EXT = {

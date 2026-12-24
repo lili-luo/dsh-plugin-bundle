@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Qoder Intl Model Provider (ACP)",
+    "description": "DeepSeek Harness primary model provider driving the official Qoder International CLI (`qoder --acp`) over ACP v1: loopback HTTP/stdio MCP bridge for DSH tools, model multiplier badges and `/usage` quota pill, headless authorization-link sign-in, `QODER_CONFIG_DIR` multi-account isolation, and 10605 anti-risk-control guardrails."
+  }
+}

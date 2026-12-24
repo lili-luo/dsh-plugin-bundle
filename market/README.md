@@ -2,7 +2,7 @@
 
 Install only the plugins you want. These are community integrations, not official provider releases. Each folder contains an independent MIT-licensed DSH bundle. The repository root is a workspace, **not** an all-in-one installer.
 
-五个插件均可独立安装。打开 **插件 → 发现 → 添加索引源**，使用下列地址。没有「发现」时先在插件页启用「自定义插件索引」。安装时请核对作者 `lili-luo`、仓库和子目录。
+六个插件均可独立安装。打开 **插件 → 发现 → 添加索引源**，使用下列地址。没有「发现」时先在插件页启用「自定义插件索引」。安装时请核对作者 `lili-luo`、仓库和子目录。
 
 In **Plugins → Discover → Add index source**, paste the URL below. If Discover is missing, enable **Custom plugin indexes**. Confirm the author, repository and subdirectory before installing.
 
@@ -16,11 +16,12 @@ https://raw.githubusercontent.com/lili-luo/dsh-plugin-bundle/main/index.json
 | [Devin ACP](../dsh-llm-devin-acp) | Switch between Devin's ACP execution and DSH-managed tools with a shared model catalog. 切换执行引擎并查看账号配额。 | Native mode requires `devin acp`; proxy mode uses account credentials for direct API requests. 登录信息保存在本机，所选引擎决定工具执行方。 |
 | [Baidu DuMate · 百度搭子](../dsh-llm-dumate) | Manage a signed-in DuMate account, model selection and points in DSH. 在设置中登录、选模型和查看积分。 | Uses Baidu services and the account's quota. Browser sign-in stores a local session. 部分任务会发送请求并消耗积分。使用本仓库的子目录，勿按无作用域的同名 npm 包安装。 |
 | [Mistral Key Pool](../dsh-mistral-pool) | Configure Mistral Vibe ACP or HTTP and route requests by priority and weight. 按优先级和权重分配密钥。 | Requires your own keys; ACP also needs `vibe-acp`. Direct mode runs a loopback proxy. 密钥保存在本地，代理只应监听回环地址。 |
+| [Qoder Intl ACP](../dsh-llm-qoder-acp) | Connect Qoder International (`qoder --acp`) as a model provider with DSH-managed tools and quota badges. 接入 Qoder 国际版并查看积分与上下文占用。 | Requires the official `qoder` CLI and Qoder Intl sign-in (browser authorization link works on headless VPS). 支持 `QODER_CONFIG_DIR` 多账号隔离与 10605 防风控护栏；代理请用 `http://` 而非 `socks5h://`。 |
 | [TokenScope · 用量洞察](../dsh-tokenscope) | See a daily heatmap, group models and compare provider-specific USD estimates. 按日追踪用量、模型来源和估价。 | Local SQLite index, no API key. Optional public price sync contacts models.dev. 估价并非实付账单，默认离线。 |
 
 ## Distribution · 分发
 
-The [source index](../index.json) pins a commit for each version. The [latest release](https://github.com/lili-luo/dsh-plugin-bundle/releases/latest) contains five individual archives plus `SHA256SUMS`. Use one installation source per plugin. Do not enable both the Git bundle and a scoped npm build of the same plugin in one profile.
+The [source index](../index.json) pins a commit for each version. The [latest release](https://github.com/lili-luo/dsh-plugin-bundle/releases/latest) contains six individual archives plus `SHA256SUMS`. Use one installation source per plugin. Do not enable both the Git bundle and a scoped npm build of the same plugin in one profile.
 
 索引中的版本固定到具体提交。可选下载安装包并核对 `SHA256SUMS`，解压后通过「添加插件」选择含清单的 `package` 目录。旧版 Git 用户继续通过原索引更新即可。请勿同时启用同一插件的 Git 与 npm 两个副本。各目录中的兼容范围以 `engines.dsh` 为准。
 
@@ -33,6 +34,8 @@ Screenshots of the actual settings components rendered in an offline test host w
 | ![Antigravity settings](shots/dsh-llm-antigravity-acp.png) | ![Devin settings](shots/dsh-llm-devin-acp.png) |
 | **DuMate · 账号与模型** | **Mistral · 路由与密钥池** |
 | ![DuMate settings](shots/dsh-llm-dumate.png) | ![Mistral routing](shots/dsh-mistral-pool.png) |
+| **Qoder Intl · 模型与额度** | |
+| ![Qoder Intl settings](shots/dsh-llm-qoder-acp.png) | |
 
 ## TokenScope · 公共价目表示例
 

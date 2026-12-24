@@ -18,7 +18,7 @@ const output = resolve(destination)
 const scope = '@lili-luo'
 const registry = 'https://registry.npmjs.org/'
 const homepage = 'https://github.com/lili-luo/dsh-plugin-bundle'
-const expected = ['dsh-llm-antigravity-acp', 'dsh-llm-devin-acp', 'dsh-llm-dumate', 'dsh-mistral-pool', 'dsh-tokenscope']
+const expected = ['dsh-llm-antigravity-acp', 'dsh-llm-devin-acp', 'dsh-llm-dumate', 'dsh-mistral-pool', 'dsh-tokenscope', 'dsh-llm-qoder-acp']
 const git = (...args) => execFileSync('git', args, { cwd: root, maxBuffer: 16 * 1024 * 1024 })
 const files = JSON.parse(git('show', 'HEAD:index.json')).plugins
 assert.deepEqual(files.map(p => p.name).sort(), expected.toSorted())

@@ -1,0 +1,2639 @@
+/**
+ * Process, session, and conversation orchestration for the Qoder ACP provider
+ * (`qodercn --acp` on China, `qoder --acp` on international).
+ *
+ * Each DSH session (and auxiliary purpose) owns one ACP process bound to one
+ * ACP session, with DSH tools injected through a loopback MCP bridge (Streamable
+ * HTTP when advertised, otherwise a stdio shim). Multi-account isolation uses
+ * Qoder's native `QODERCN_CONFIG_DIR` / `QODER_CONFIG_DIR` plus plain-file
+ * credential storage (`QODER*_FORCE_FILE_STORAGE=true`), never `$HOME` changes
+ * and never macOS keychain creation.
+ *
+ * Anti-risk guardrails for Qoder's shared-hardware `machine_id` model:
+ * - bounded per-account concurrent requests (`maxConcurrentPerAccount`, default 2);
+ * - `10605` / `queue_failed` marks a 10-minute cooldown on that account, resets
+ *   the session, and NEVER triggers cross-account rotation (even when
+ *   `rotateOnRateLimit` is enabled);
+ * - a `queueNoticeMs` (default 45s) no-progress timer flags
+ *   `sessionUsage.queueSuspected` unless we are parked on DSH tools.
+ * @module dsh-llm-qoder-acp/runtime
+ */
+import { randomBytes } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { LlmError } from '@deepseek-ai/dsh-llm';
+import { AcpProcess, } from "./acp-process.js";
+import { ModelCatalog, effortValueFor, effortsFromValues, extractEffortsFromConfigOptions, nearestEffort, } from "./catalog.js";
+import { AccountPool, accountVisibleModels, buildLayouts, ensureLayout, } from "./acp-account-pool.js";
+import { EFFORTS, asEffort, asMcpTransport, current, } from "./config.js";
+import { AcpTurn, pumpStep } from "./conversation.js";
+import { QoderCreditsReader, } from "./credits.js";
+import { QUEUE_LIMIT_RETRY_AFTER_MS, classifyAcpResult, classifyQoderError, labeled, } from "./failure.js";
+import { bridgeSystemPrompt, inputPrompt, MAX_REPLAY_BYTES, REPLAY_BUDGET_BYTES, renderTranscript, replayPrompt, splitSystem, toolPrefix, } from "./history.js";
+import { McpBridge } from "./mcp-bridge.js";
+import { accountAuthSignature, binarySignature, createWorkspace, localCredsSignature, prepareConfigDir, prepareWorkspacesRoot, readCliAccountIdentity, readLocalAccountIdentity, readVersion, removeWorkspace, resolveQoderBinary, resolveConfigDir, validateAccountEnv, } from "./preflight.js";
+import { rebalanceGlobalResidents, registerResidentProvider } from "./acp-resident-budget.js";
+import { promptContextTokens, removeWorkspaceTranscriptDirs, resolveSessionTranscriptPath, toTokenUsage, TranscriptUsageTracker, } from "./usage.js";
+import { delay, digest, KeyedMutex, Semaphore } from "./util.js";
+import { siteProfile } from "./site.js";
+const MAIN_PURPOSE = 'main';
+/** SSE keepalive cadence for parked MCP calls. */
+const BRIDGE_KEEPALIVE_MS = 15_000;
+const CLIENT_VERSION = '0.1.0';
+/** Bounded wait for an admission slot (request, resident, or per-account). */
+const DEFAULT_ADMISSION_TIMEOUT_MS = 30_000;
+/** Bounded wait for the agent to acknowledge `session/cancel`. */
+const DEFAULT_CANCEL_SETTLE_MS = 5_000;
+/** Graceful termination window before a forced kill. */
+const DEFAULT_RETIRE_GRACE_MS = 2_000;
+/** Bound after the forced kill. */
+const DEFAULT_RETIRE_FINAL_WAIT_MS = 2_000;
+/** Recorded host tool calls kept per session for permission correlation. */
+const MAX_RECORDED_TOOL_CALLS = 256;
+const SWEEP_INTERVAL_MS = 15_000;
+const DEFAULT_SUBAGENT_SESSION_TTL_MS = 45_000;
+/** Default per-account concurrency ceiling and queue-suspicion window. */
+const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT = 2;
+/** Max wait for headless `qoder login` to emit its authorization URL. */
+const LOGIN_URL_TIMEOUT_MS = 15_000;
+/** Max lifetime of one background `qoder login` process before auto-expiry. */
+const LOGIN_SESSION_TTL_MS = 10 * 60_000;
+function extractLoginUrl(text) {
+    const device = /https?:\/\/[^\s"'<>]+\/device\/selectAccounts\?[^\s"'<>]+/i.exec(text);
+    if (device !== null)
+        return device[0].replace(/[),.;]+$/, '');
+    const fallback = /https?:\/\/(?:[\w-]+\.)?qoder\.(?:com|cn)\/[^\s"'<>]+/i.exec(text);
+    if (fallback !== null)
+        return fallback[0].replace(/[),.;]+$/, '');
+    const generic = /https?:\/\/[^\s"'<>]+/i.exec(text);
+    return generic !== null ? generic[0].replace(/[),.;]+$/, '') : undefined;
+}
+const DEFAULT_QUEUE_NOTICE_MS = 45_000;
+/** Cooldown fallback for non-10605 rate limits when the provider omits a reset. */
+const RATE_LIMIT_COOLDOWN_FALLBACK_MS = 60_000;
+const RATE_LIMIT_COOLDOWN_MAX_MS = 24 * 60 * 60_000;
+/** Per-image ceiling for one inline ACP image block (base64 bytes). */
+export const MAX_PROMPT_IMAGE_BYTES = 7 * 1024 * 1024;
+/**
+ * Mirror Qoder CLI's `ozA()` MCP name normalizer: characters outside
+ * `[a-zA-Z0-9_-]` become `_`, runs of `_` collapse to one, and leading/trailing
+ * `_` are stripped.
+ * @param name - raw MCP server or tool name.
+ * @returns the normalized model-facing name fragment.
+ */
+export function sanitizeQoderMcpName(name) {
+    return name
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '');
+}
+/**
+ * Build the `qodercn --acp` / `qoder --acp` launch argv, verified on Qoder CLI
+ * 1.2.4. `--tools ""` MUST stay at the very end so built-in tools are stripped
+ * while injected `mcp__<serverName>__*` tools survive as first-class tools.
+ * @param binary - resolved Qoder CLI executable.
+ * @param serverName - this session's MCP server name (`dsh_<16 hex>`).
+ * @returns the complete child argv.
+ */
+export function buildAcpArgv(binary, serverName) {
+    return [
+        binary,
+        '--acp',
+        '--strict-mcp-config',
+        '--allowed-mcp-server-names', serverName,
+        '--setting-sources', 'local',
+        '--disable-builtin-skills',
+        '--settings', JSON.stringify({ autoMemoryEnabled: false, autoMemoryUserScopeEnabled: false, mcp: { lazyLoad: false } }),
+        '--allowed-tools', `mcp__${serverName}__*`,
+        '--system-prompt', bridgeSystemPrompt(toolPrefix(serverName)),
+        '--tools', '',
+    ];
+}
+function asRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+}
+/**
+ * Extract Qoder's real tool name from `_meta`, preferring the site's namespace
+ * and also accepting the sibling Qoder namespace (`qoder` vs `qodercn`).
+ * @param meta - `_meta` carried by `tool_call` or permission `toolCall`.
+ * @param metaNamespace - preferred namespace (`qodercn` or `qoder`).
+ * @returns the reported tool name, or undefined.
+ */
+export function extractQoderToolName(meta, metaNamespace) {
+    if (meta === undefined)
+        return undefined;
+    const primary = metaNamespace ?? 'qodercn';
+    const secondary = primary === 'qodercn' ? 'qoder' : 'qodercn';
+    for (const ns of [primary, secondary]) {
+        const nested = asRecord(meta[ns])?.toolName;
+        if (typeof nested === 'string' && nested.length > 0)
+            return nested;
+        const flat = meta[`${ns}/toolName`];
+        if (typeof flat === 'string' && flat.length > 0)
+            return flat;
+    }
+    return undefined;
+}
+/**
+ * Match a model-facing tool suffix against declared DSH tool names: exact match
+ * first, otherwise a unique `sanitizeQoderMcpName` match (fail closed on ties).
+ */
+function hasDeclaredTool(toolNames, candidate) {
+    if (toolNames.has(candidate))
+        return true;
+    if (candidate.length === 0 || sanitizeQoderMcpName(candidate) !== candidate)
+        return false;
+    let matches = 0;
+    for (const declared of toolNames) {
+        if (sanitizeQoderMcpName(declared) === candidate) {
+            matches++;
+            if (matches > 1)
+                return false;
+        }
+    }
+    if (matches === 1)
+        return true;
+    if (matches > 1)
+        return false;
+    // Also accept unambiguous underscore-normalized aliases (e.g. `my-tool` -> `my_tool`).
+    const normalizedCandidate = candidate.replace(/[^a-zA-Z0-9]/g, '_');
+    if (normalizedCandidate !== candidate)
+        return false;
+    let aliasMatches = 0;
+    for (const declared of toolNames) {
+        if (declared.replace(/[^a-zA-Z0-9]/g, '_') === candidate) {
+            aliasMatches++;
+            if (aliasMatches > 1)
+                return false;
+        }
+    }
+    return aliasMatches === 1;
+}
+/**
+ * Fail-closed permission classifier: allow ONLY this session's
+ * `mcp__<serverName>__<declaredTool>` identity from `_meta`, with `rawInput`
+ * either `undefined` or a plain object. Titles and `kind` are never consulted.
+ * @param toolCall - identity-merged host tool call.
+ * @param serverName - this session's generated MCP server name.
+ * @param toolNames - plain DSH tool names advertised to this session.
+ * @param metaNamespace - preferred `_meta` namespace of this site.
+ * @returns `'tool-call'` to allow once, or `undefined` to reject.
+ */
+export function permissionTarget(toolCall, serverName, toolNames, metaNamespace) {
+    if (serverName === undefined || serverName.length === 0)
+        return undefined;
+    const hostTool = extractQoderToolName(toolCall.meta, metaNamespace);
+    if (hostTool === undefined)
+        return undefined;
+    const prefixes = new Set([`mcp__${serverName}__`, `mcp__${sanitizeQoderMcpName(serverName)}__`]);
+    let suffix;
+    for (const prefix of prefixes) {
+        if (hostTool.startsWith(prefix)) {
+            suffix = hostTool.slice(prefix.length);
+            break;
+        }
+    }
+    if (suffix === undefined || suffix.length === 0)
+        return undefined;
+    if (!hasDeclaredTool(toolNames, suffix))
+        return undefined;
+    if (toolCall.rawInput !== undefined && asRecord(toolCall.rawInput) === undefined)
+        return undefined;
+    return 'tool-call';
+}
+/** Proxy URL declared in one account's environment, or empty when inherited. */
+function proxyUrlFromEnv(env) {
+    return env.HTTPS_PROXY || env.https_proxy || env.ALL_PROXY || env.all_proxy || env.HTTP_PROXY || env.http_proxy || '';
+}
+const queueLimitErrors = new WeakSet();
+/**
+ * Whether a mapped error originated from Qoder's 10605 / p4 queue risk control.
+ * @param error - thrown value.
+ * @returns true when cross-account rotation must be skipped.
+ */
+export function isQueueLimitError(error) {
+    return typeof error === 'object' && error !== null && queueLimitErrors.has(error);
+}
+/** Owner of the ACP processes, the MCP bridge, and every conversation. */
+export class QoderRuntime {
+    host;
+    bridge;
+    catalog;
+    site;
+    configDir;
+    workspacesRoot;
+    systemHome;
+    requestSlots;
+    residentSlots;
+    pool = new AccountPool([]);
+    accountErrors = new Map();
+    /** Per-(account, model) cooldown for ordinary non-10605 rate limits. */
+    rateLimitCooldowns = new Map();
+    /** Account-level cooldown end times for 10605 / queue_failed risk control. */
+    queueCooldowns = new Map();
+    activeRequestsByAccount = new Map();
+    binary;
+    version;
+    starting;
+    warming;
+    preparingAccounts;
+    state = 'idle';
+    lastError;
+    conversations = new Map();
+    tenants = new Map();
+    mutex = new KeyedMutex();
+    sessionUsage = new Map();
+    retirements = new Set();
+    activeLogins = new Map();
+    cachedIdentities = new Map();
+    probingIdentities = new Map();
+    creditsReader;
+    cleanupFailures = 0;
+    sweeper;
+    unregisterBudget;
+    lastTurn;
+    overrides = {};
+    disposed = false;
+    /** @param host - host services. */
+    constructor(host) {
+        this.host = host;
+        this.site = siteProfile(host.config.site);
+        this.configDir = prepareConfigDir(resolveConfigDir(host.config.configDir, this.site.cacheDirName));
+        this.workspacesRoot = prepareWorkspacesRoot(this.configDir);
+        this.systemHome = host.systemHome ?? homedir();
+        this.requestSlots = new Semaphore(host.config.maxConcurrentRequests);
+        this.residentSlots = new Semaphore(host.config.maxLiveSessions);
+        this.catalog = new ModelCatalog(join(this.configDir, 'catalog.json'), host.config.hiddenModels, this.effectiveVisibleModels());
+        this.bridge = new McpBridge({
+            listTools: tenantKey => this.listTools(tenantKey),
+            callTool: request => this.callTool(request),
+        }, { keepAliveMs: BRIDGE_KEEPALIVE_MS, log: message => host.log.info(message) });
+        this.pool = new AccountPool(this.resolveLayouts());
+        this.creditsReader = new QoderCreditsReader(join(this.configDir, 'credits-cache.json'), host.creditsProbe);
+        this.loadIdentityCache();
+        void this.prepareAccounts();
+        this.sweeper = setInterval(() => this.sweep(), SWEEP_INTERVAL_MS);
+        this.sweeper.unref?.();
+        this.unregisterBudget = registerResidentProvider(`${host.config.provider}-${randomBytes(4).toString('hex')}`, {
+            countLive: () => [...this.conversations.values()].filter(conv => conv.runner !== undefined && !conv.runner.retiring).length,
+            oldestIdleAt: () => this.oldestIdleConversation()?.lastUsed,
+            evictOldestIdle: () => {
+                const victim = this.oldestIdleConversation();
+                if (victim === undefined)
+                    return false;
+                this.resetSession(victim);
+                this.conversations.delete(victim.key);
+                return true;
+            },
+        });
+    }
+    /** Configured context window (0 = per-model window). */
+    configuredContextWindow() {
+        return this.overrides.contextWindow ?? current(this.host.config.contextWindow) ?? 0;
+    }
+    /** Declared provider context window. */
+    contextWindow() {
+        const configured = this.configuredContextWindow();
+        return configured > 0 ? configured : this.catalog.maxAdvertisedContextWindow();
+    }
+    /** Declared context window of one model, honoring account/provider overrides. */
+    contextWindowFor(model, accountId) {
+        const layout = accountId === undefined ? undefined : this.pool.get(accountId);
+        const configured = layout === undefined ? this.configuredContextWindow() : this.accountContextWindow(layout);
+        return configured > 0 ? configured : this.catalog.contextWindowFor(model);
+    }
+    /** Effort one model will actually run at. */
+    effectiveEffort(model, requested) {
+        const offered = this.catalog.effortsFor(model);
+        return offered.length > 0 ? nearestEffort(requested, offered) : requested;
+    }
+    /** Default effort. */
+    defaultEffort() {
+        return this.overrides.defaultEffort ?? current(this.host.config.defaultEffort) ?? 'high';
+    }
+    /** Effective MCP transport mode. */
+    mcpTransport() {
+        return this.overrides.mcpTransport ?? asMcpTransport(current(this.host.config.mcpTransport)) ?? 'auto';
+    }
+    /** Effective per-account concurrency ceiling. */
+    maxConcurrentPerAccount() {
+        const value = this.overrides.maxConcurrentPerAccount ?? current(this.host.config.maxConcurrentPerAccount);
+        return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : DEFAULT_MAX_CONCURRENT_PER_ACCOUNT;
+    }
+    /** Whether non-10605 rate limits may rotate to another pool account. */
+    rotateOnRateLimit() {
+        return (this.overrides.rotateOnRateLimit ?? current(this.host.config.rotateOnRateLimit)) === true;
+    }
+    effectiveVisibleModels() {
+        return this.overrides.visibleModels ?? current(this.host.config.visibleModels) ?? [];
+    }
+    /** Provider-level model allowlist, normalized; empty offers every advertised model. */
+    providerVisible() {
+        return accountVisibleModels([...(this.effectiveVisibleModels() ?? [])]);
+    }
+    /** Live profile of the implicit machine account. */
+    systemProfile() {
+        const profile = this.overrides.systemProfile ?? current(this.host.config.systemProfile);
+        if (profile === undefined || profile === null)
+            return { env: {}, contextWindow: 0, visibleModels: [], priority: 1, weight: 1 };
+        return {
+            env: { ...(profile.env ?? {}) },
+            contextWindow: Number(profile.contextWindow) || 0,
+            visibleModels: accountVisibleModels(profile.visibleModels),
+            priority: typeof profile.priority === 'number' && Number.isInteger(profile.priority) && profile.priority >= 1 ? profile.priority : 1,
+            weight: typeof profile.weight === 'number' && Number.isInteger(profile.weight) && profile.weight >= 1 ? profile.weight : 1,
+        };
+    }
+    resolveLayouts() {
+        return buildLayouts({
+            home: this.configDir,
+            accounts: this.overrides.accounts ?? current(this.host.config.accounts) ?? [],
+            useSystemAccount: (this.overrides.useSystemAccount ?? current(this.host.config.useSystemAccount)) !== false,
+            systemHome: this.systemHome,
+            systemProfile: this.systemProfile(),
+            configSubdir: 'qoder',
+            platform: this.host.platform ?? process.platform,
+        });
+    }
+    /** Qoder global config directory (`qoder_oauth_creds.json` root) of one account. */
+    qoderConfigDir(layout) {
+        if (layout.system) {
+            return layout.env[this.site.configDirEnv] ?? join(this.systemHome, this.site.defaultConfigSubdir);
+        }
+        return layout.configDir;
+    }
+    identityCachePath() {
+        return join(this.configDir, 'account-identities.json');
+    }
+    loadIdentityCache() {
+        try {
+            const raw = JSON.parse(readFileSync(this.identityCachePath(), 'utf8'));
+            if (raw === null || typeof raw !== 'object' || Array.isArray(raw))
+                return;
+            for (const [id, entry] of Object.entries(raw)) {
+                if (entry === null || typeof entry !== 'object' || Array.isArray(entry))
+                    continue;
+                const sig = entry.sig;
+                const email = entry.email;
+                if (typeof sig === 'string' && sig.length > 0 && typeof email === 'string' && email.length > 0) {
+                    this.cachedIdentities.set(id, { sig, email });
+                }
+            }
+        }
+        catch {
+            // Cache is optional and rebuilt on demand.
+        }
+    }
+    saveIdentityCache() {
+        try {
+            const payload = {};
+            for (const [id, entry] of this.cachedIdentities.entries())
+                payload[id] = entry;
+            const target = this.identityCachePath();
+            const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+            writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+            renameSync(tmp, target);
+        }
+        catch {
+            // Non-fatal: cache only accelerates repeated status() calls.
+        }
+    }
+    /**
+     * Synchronous non-blocking identity view for `accounts()` / `status()`.
+     * When Qoder 1.2.4's encrypted `.auth/user` exists without a cached CLI
+     * status lookup yet, triggers a deduplicated background `qoder status` probe.
+     */
+    resolveIdentitySync(layout) {
+        const configDir = this.qoderConfigDir(layout);
+        const mergedEnv = { ...this.host.config.extraEnv, ...layout.env };
+        const direct = readLocalAccountIdentity(configDir, this.site.id, mergedEnv);
+        if (direct.authMode === 'pat' || direct.authMode === 'sak' || direct.email.length > 0)
+            return direct;
+        const sig = localCredsSignature(configDir);
+        if (sig.length === 0) {
+            if (this.cachedIdentities.delete(layout.id))
+                this.saveIdentityCache();
+            return { email: '', authMode: 'none' };
+        }
+        const cached = this.cachedIdentities.get(layout.id);
+        if (cached !== undefined && cached.sig === sig && cached.email.length > 0) {
+            return { email: cached.email, authMode: 'oauth' };
+        }
+        if (direct.authMode === 'oauth') {
+            if (!this.disposed && !this.probingIdentities.has(layout.id)) {
+                void this.probeCliIdentity(layout, false).catch(() => { });
+            }
+            return { email: '已登录', authMode: 'oauth' };
+        }
+        return { email: '', authMode: 'none' };
+    }
+    /**
+     * Resolve an account's real email via `<binary> status` when credentials live
+     * in Qoder 1.2.4's encrypted `.auth/user` store, caching by file signature.
+     */
+    async probeCliIdentity(layout, force = false) {
+        const configDir = this.qoderConfigDir(layout);
+        const mergedEnv = { ...this.host.config.extraEnv, ...layout.env };
+        const direct = readLocalAccountIdentity(configDir, this.site.id, mergedEnv);
+        if (direct.authMode === 'pat' || direct.authMode === 'sak' || direct.email.length > 0)
+            return direct;
+        const sig = localCredsSignature(configDir);
+        if (sig.length === 0) {
+            if (this.cachedIdentities.delete(layout.id))
+                this.saveIdentityCache();
+            return { email: '', authMode: 'none' };
+        }
+        if (!force) {
+            const cached = this.cachedIdentities.get(layout.id);
+            if (cached !== undefined && cached.sig === sig && cached.email.length > 0) {
+                return { email: cached.email, authMode: 'oauth' };
+            }
+        }
+        const existing = this.probingIdentities.get(layout.id);
+        if (existing !== undefined && !force)
+            return existing;
+        const task = (async () => {
+            let binary = this.binary;
+            if (binary === undefined) {
+                try {
+                    binary = resolveQoderBinary(this.site.id, this.host.config.command);
+                }
+                catch {
+                    return direct.authMode === 'oauth' ? { email: '已登录', authMode: 'oauth' } : { email: '', authMode: 'none' };
+                }
+            }
+            const probed = await readCliAccountIdentity(binary, this.host.runCommand, this.accountOverlay(layout));
+            if (probed.ok && probed.identity.email.length > 0) {
+                const latestSig = localCredsSignature(configDir) || sig;
+                this.cachedIdentities.set(layout.id, { sig: latestSig, email: probed.identity.email });
+                this.saveIdentityCache();
+                return probed.identity;
+            }
+            if (probed.ok) {
+                if (this.cachedIdentities.delete(layout.id))
+                    this.saveIdentityCache();
+                return { email: '', authMode: 'none' };
+            }
+            return direct.authMode === 'oauth' ? { email: '已登录', authMode: 'oauth' } : { email: '', authMode: 'none' };
+        })();
+        this.probingIdentities.set(layout.id, task);
+        try {
+            return await task;
+        }
+        finally {
+            if (this.probingIdentities.get(layout.id) === task)
+                this.probingIdentities.delete(layout.id);
+        }
+    }
+    async prepareAccount(layout) {
+        try {
+            ensureLayout(layout);
+            const mergedEnv = { ...this.host.config.extraEnv, ...layout.env };
+            const envError = validateAccountEnv(mergedEnv, this.site.id) ?? validateAccountEnv(layout.env, this.site.id);
+            if (envError !== undefined)
+                throw new Error(envError);
+            this.accountErrors.delete(layout.id);
+            // Warm cached email in background when `.auth/user` exists so Settings shows the exact address.
+            const configDir = this.qoderConfigDir(layout);
+            const direct = readLocalAccountIdentity(configDir, this.site.id, mergedEnv);
+            if (direct.authMode === 'oauth' && direct.email.length === 0 && !this.disposed) {
+                void this.probeCliIdentity(layout, false).catch(() => { });
+            }
+        }
+        catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.accountErrors.set(layout.id, message);
+            this.host.log.warn(`qoder-acp: account "${layout.id}" is not ready: ${message}`);
+        }
+    }
+    /** Prepare directories of all configured accounts (never touches OS keychains). */
+    async prepareAccounts() {
+        const run = async () => {
+            const layouts = this.pool.list();
+            const liveIds = new Set(layouts.map(layout => layout.id));
+            for (const id of [...this.accountErrors.keys()])
+                if (!liveIds.has(id))
+                    this.accountErrors.delete(id);
+            for (const layout of layouts)
+                await this.prepareAccount(layout);
+        };
+        const task = (this.preparingAccounts ?? Promise.resolve()).then(run, run);
+        this.preparingAccounts = task.finally(() => {
+            if (this.preparingAccounts === task)
+                this.preparingAccounts = undefined;
+        });
+        return task;
+    }
+    /**
+     * Ensure one account's directory and environment are valid before use.
+     * @param accountId - account key.
+     * @param _options - accepted for interface parity (`unlock` is a no-op: Qoder uses file storage).
+     * @returns the resolved layout.
+     * @throws when the account is unknown or its environment fails validation.
+     */
+    async ensureAccountReady(accountId, _options) {
+        if (this.preparingAccounts !== undefined)
+            await this.preparingAccounts;
+        const layout = this.pool.get(accountId);
+        if (layout === undefined)
+            throw new TypeError(`Unknown qoder account "${accountId}"`);
+        await this.prepareAccount(layout);
+        const error = this.accountErrors.get(accountId);
+        if (error !== undefined)
+            throw new Error(`Qoder account "${accountId}" is not ready: ${error}`);
+        return layout;
+    }
+    /** Re-verify one account's directory and environment and refresh its status. */
+    async refreshAccount(accountId) {
+        const layout = await this.ensureAccountReady(accountId);
+        this.creditsReader.invalidate(accountId);
+        await this.probeCliIdentity(layout, true);
+        return this.status();
+    }
+    /**
+     * Start a headless device-authorization login (`<binary> login` with
+     * `CI=1`, `SSH_CONNECTION`, `BROWSER=false`, `DISPLAY=""`) so Qoder CLI
+     * prints its `https://qoder.(com|cn)/device/selectAccounts?...` URL without
+     * opening a local browser window. Works identically on macOS and headless
+     * Linux VPS hosts: the user opens the link in any browser on any device while
+     * the host CLI process polls the Qoder backend and saves `qoder_oauth_creds.json`.
+     */
+    async beginLogin(accountId) {
+        if (this.disposed)
+            throw new LlmError('Qoder provider was disposed', 'TRANSPORT');
+        const layout = await this.ensureAccountReady(accountId);
+        await this.ensureReady();
+        const binary = this.binary;
+        this.cancelLogin(accountId);
+        const configDir = this.qoderConfigDir(layout);
+        const initialCredsSignature = localCredsSignature(configDir);
+        const initialIdentity = initialCredsSignature.length > 0
+            ? this.resolveIdentitySync(layout)
+            : { email: '', authMode: 'none' };
+        const baseOverlay = this.accountOverlay(layout) ?? {};
+        const loginEnv = {
+            ...baseOverlay,
+            CI: '1',
+            SSH_CONNECTION: '1 2 3 4',
+            BROWSER: 'false',
+            DISPLAY: '',
+        };
+        const child = this.host.spawnAcp([binary, 'login'], this.workspacesRoot, loginEnv);
+        let stdoutText = '';
+        const url = await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (fn) => {
+                if (settled)
+                    return;
+                settled = true;
+                clearTimeout(timer);
+                child.stdout.off('data', onData);
+                fn();
+            };
+            const inspect = () => {
+                const found = extractLoginUrl(`${stdoutText}\n${child.stderrTail()}`);
+                if (found !== undefined)
+                    finish(() => resolve(found));
+            };
+            const onData = (chunk) => {
+                stdoutText += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+                inspect();
+            };
+            const timer = setTimeout(() => {
+                finish(() => {
+                    child.terminate();
+                    const tail = `${stdoutText}\n${child.stderrTail()}`.trim().slice(-300);
+                    reject(new Error(`qoder-acp: timed out waiting for login URL${tail ? `: ${tail}` : ''}`));
+                });
+            }, LOGIN_URL_TIMEOUT_MS);
+            timer.unref?.();
+            child.stdout.on('data', onData);
+            void child.exited.then(({ code, signal }) => {
+                inspect();
+                finish(() => {
+                    const tail = `${stdoutText}\n${child.stderrTail()}`.trim().slice(-300);
+                    reject(new Error(`qoder-acp: login exited before emitting URL (code=${code ?? 'null'} signal=${signal ?? 'null'})${tail ? `: ${tail}` : ''}`));
+                });
+            });
+        });
+        const expiresAt = Date.now() + LOGIN_SESSION_TTL_MS;
+        const session = {
+            accountId,
+            url,
+            expiresAt,
+            child,
+            done: false,
+            exitCode: null,
+            initialEmail: initialIdentity.email,
+            initialCredsSignature,
+            timer: setTimeout(() => {
+                if (this.activeLogins.get(accountId) === session)
+                    this.cancelLogin(accountId);
+            }, LOGIN_SESSION_TTL_MS),
+        };
+        session.timer.unref?.();
+        this.activeLogins.set(accountId, session);
+        void child.exited.then(({ code, signal }) => {
+            session.done = true;
+            session.exitCode = code;
+            clearTimeout(session.timer);
+            if (code !== 0) {
+                const tail = child.stderrTail().trim().split('\n').slice(-3).join(' | ');
+                session.error = tail.length > 0
+                    ? tail
+                    : `login exited (code=${code ?? 'null'} signal=${signal ?? 'null'})`;
+            }
+        });
+        return {
+            accountId,
+            url,
+            expiresAt: new Date(expiresAt).toISOString(),
+        };
+    }
+    /**
+     * Poll one account's pending headless login. Detects both Qoder 1.2.4's
+     * encrypted `.auth/user` credential store (resolving its email via
+     * `<binary> status`) and legacy `qoder_oauth_creds.json`, then triggers
+     * background catalog warmup when no models are cached yet.
+     */
+    async pollLogin(accountId) {
+        if (this.preparingAccounts !== undefined)
+            await this.preparingAccounts;
+        const layout = this.pool.get(accountId);
+        if (layout === undefined)
+            throw new TypeError(`Unknown qoder account "${accountId}"`);
+        const session = this.activeLogins.get(accountId);
+        const configDir = this.qoderConfigDir(layout);
+        const currentSig = localCredsSignature(configDir);
+        const completeLogin = async (email) => {
+            if (session !== undefined)
+                this.cancelLogin(accountId);
+            this.creditsReader.invalidate(accountId);
+            await this.prepareAccount(layout);
+            if (!this.catalog.observed || this.catalog.list().length === 0) {
+                await this.warmup().catch((error) => {
+                    this.host.log.warn(`qoder-acp: post-login warmup failed: ${error instanceof Error ? error.message : String(error)}`);
+                });
+            }
+            return { accountId, state: 'ok', email, status: this.status() };
+        };
+        if (session === undefined) {
+            const resolved = await this.probeCliIdentity(layout, false);
+            if (resolved.email.length > 0)
+                return completeLogin(resolved.email);
+            return { accountId, state: 'idle', email: '', status: this.status() };
+        }
+        const credsChanged = currentSig.length > 0 && currentSig !== session.initialCredsSignature;
+        if (credsChanged) {
+            const probed = await this.probeCliIdentity(layout, true);
+            if (probed.email.length > 0)
+                return completeLogin(probed.email);
+        }
+        if (Date.now() > session.expiresAt) {
+            this.cancelLogin(accountId);
+            return { accountId, state: 'expired', email: '', error: '登录授权链接已过期，请重新点击「登录」生成新链接', status: this.status() };
+        }
+        if (session.done) {
+            this.activeLogins.delete(accountId);
+            clearTimeout(session.timer);
+            const recheck = await this.probeCliIdentity(layout, true);
+            if (session.exitCode === 0 && recheck.email.length > 0) {
+                return completeLogin(recheck.email);
+            }
+            return {
+                accountId,
+                state: 'error',
+                email: '',
+                error: session.error ?? '登录进程已退出但未检测到登录凭据',
+                status: this.status(),
+            };
+        }
+        return { accountId, state: 'pending', email: '', status: this.status() };
+    }
+    /** Cancel and terminate one account's pending headless login process. */
+    cancelLogin(accountId) {
+        const session = this.activeLogins.get(accountId);
+        if (session === undefined)
+            return;
+        this.activeLogins.delete(accountId);
+        clearTimeout(session.timer);
+        if (!session.done) {
+            try {
+                session.child.terminate();
+            }
+            catch { /* already exited */ }
+        }
+    }
+    /** Pool account a DSH session's main conversation runs on. */
+    accountForSession(sessionId) {
+        if (sessionId.length === 0)
+            return undefined;
+        return this.conversations.get(`${sessionId}|${MAIN_PURPOSE}`)?.accountId;
+    }
+    /**
+     * Environment overlay for one account: sandbox accounts pin
+     * `QODERCN_CONFIG_DIR`/`QODER_CONFIG_DIR` to `layout.configDir` plus file
+     * credential storage and never override `HOME`; the system account uses the
+     * default `~/.qoder-cn` / `~/.qoder` root.
+     */
+    accountOverlay(layout) {
+        const overlay = { ...layout.env };
+        delete overlay.HOME;
+        delete overlay.USERPROFILE;
+        if (!layout.system) {
+            overlay[this.site.configDirEnv] = layout.configDir;
+            overlay[this.site.forceFileStorageEnv] = 'true';
+        }
+        else {
+            delete overlay[this.site.configDirEnv];
+        }
+        return Object.keys(overlay).length === 0 ? undefined : overlay;
+    }
+    /** Environment overlay of one configured account (for diagnostics/tests). */
+    accountEnvironment(accountId) {
+        const layout = this.pool.get(accountId);
+        if (layout === undefined)
+            throw new Error(`qoder-acp: unknown account "${accountId}"`);
+        return this.accountOverlay(layout);
+    }
+    accountContextWindow(layout) {
+        return layout.contextWindow > 0 ? layout.contextWindow : this.configuredContextWindow();
+    }
+    /** Whether one account may serve a model (provider ∩ account allowlists). */
+    servesModel(accountId, model) {
+        const provider = this.providerVisible();
+        if (provider.length > 0 && !provider.some(entry => entry === model || entry === '*' || (entry.endsWith('*') && model.startsWith(entry.slice(0, -1)))))
+            return false;
+        if (accountId === undefined)
+            return true;
+        const layout = this.pool.get(accountId);
+        if (layout === undefined)
+            return true;
+        return layout.visibleModels.length === 0 || layout.visibleModels.includes(model);
+    }
+    isRateLimited(accountId, model) {
+        const key = `${accountId}\u0000${model}`;
+        const until = this.rateLimitCooldowns.get(key);
+        if (until === undefined)
+            return false;
+        if (until <= Date.now()) {
+            this.rateLimitCooldowns.delete(key);
+            return false;
+        }
+        return true;
+    }
+    isQueueCooling(accountId) {
+        const until = this.queueCooldowns.get(accountId);
+        if (until === undefined)
+            return undefined;
+        if (until <= Date.now()) {
+            this.queueCooldowns.delete(accountId);
+            return undefined;
+        }
+        return until;
+    }
+    /** Cool one account for 10605 queue risk control, drop its session, never rotate. */
+    suspendForQueueLimit(conv, model) {
+        const accountId = conv.accountId;
+        if (accountId === undefined)
+            return;
+        const until = Date.now() + QUEUE_LIMIT_RETRY_AFTER_MS;
+        this.queueCooldowns.set(accountId, until);
+        conv.queueSuspected = true;
+        this.resetSession(conv);
+        // `resetSession` cleared the pill snapshot; republish a queue-flagged one so
+        // the composer pill keeps showing the risk-control state during cooldown.
+        if (conv.purpose === MAIN_PURPOSE && conv.dshSessionId !== undefined) {
+            const modelName = this.modelDisplayName(model);
+            this.sessionUsage.set(conv.dshSessionId, {
+                sessionId: conv.dshSessionId,
+                model,
+                ...modelName !== undefined ? { modelName } : {},
+                contextWindow: this.contextWindowFor(model, accountId),
+                queueSuspected: true,
+                updatedAt: new Date().toISOString(),
+            });
+        }
+        this.host.log.warn(`qoder-acp: 10605/queue risk control on account "${accountId}"; cooling until ${new Date(until).toLocaleString('en-GB', { hour12: false })} without account rotation`);
+    }
+    suspendForRateLimit(conv, model, retryAfterMs) {
+        const accountId = conv.accountId;
+        if (accountId === undefined)
+            return;
+        const window = typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+            ? retryAfterMs
+            : RATE_LIMIT_COOLDOWN_FALLBACK_MS;
+        const resetsAt = Date.now() + Math.min(window, RATE_LIMIT_COOLDOWN_MAX_MS);
+        this.rateLimitCooldowns.set(`${accountId}\u0000${model}`, resetsAt);
+        this.resetSession(conv);
+        conv.accountId = undefined;
+    }
+    hasRotationCandidate(model) {
+        const broken = new Set(this.accountErrors.keys());
+        return this.pool.enabled().some(entry => !broken.has(entry.id)
+            && this.isQueueCooling(entry.id) === undefined
+            && !this.isRateLimited(entry.id, model)
+            && this.servesModel(entry.id, model));
+    }
+    accountFor(conv, model) {
+        const broken = new Set(this.accountErrors.keys());
+        const cooling = (id) => this.isQueueCooling(id) !== undefined || (model !== undefined && this.isRateLimited(id, model));
+        const bound = conv.accountId === undefined ? undefined : this.pool.get(conv.accountId);
+        if (bound !== undefined && bound.enabled && !broken.has(bound.id) && !cooling(bound.id))
+            return bound;
+        const liveByAccount = new Map();
+        for (const c of this.conversations.values()) {
+            if (c.sessionId !== undefined && c.accountId !== undefined) {
+                liveByAccount.set(c.accountId, (liveByAccount.get(c.accountId) ?? 0) + 1);
+            }
+        }
+        const excluded = new Set(broken);
+        for (const layout of this.pool.enabled()) {
+            if (cooling(layout.id) || (model !== undefined && !this.servesModel(layout.id, model)))
+                excluded.add(layout.id);
+        }
+        const pick = this.pool.pick(excluded, id => liveByAccount.get(id) ?? 0, id => {
+            const active = this.activeRequestsByAccount.get(id) ?? 0;
+            return active / Math.max(1, this.maxConcurrentPerAccount());
+        });
+        if (pick === undefined) {
+            const cooled = this.pool.enabled().filter(entry => !broken.has(entry.id) && this.isQueueCooling(entry.id) !== undefined);
+            if (cooled.length > 0 && cooled.length === this.pool.enabled().length) {
+                const until = Math.min(...cooled.map(entry => this.isQueueCooling(entry.id) ?? Date.now()));
+                throw queueLimitFailure(labeled('RATE_LIMIT', `Qoder 所有账号均处于 10605 排队风控冷却中，最早 ${new Date(until).toLocaleString('en-GB', { hour12: false })} 恢复；请勿频繁换号`), Math.max(1, until - Date.now()));
+            }
+            if (model !== undefined) {
+                const rateCooled = this.pool.enabled().filter(entry => !broken.has(entry.id) && this.isRateLimited(entry.id, model));
+                if (rateCooled.length > 0) {
+                    const resetsAt = Math.min(...rateCooled.map(entry => this.rateLimitCooldowns.get(`${entry.id}\u0000${model}`) ?? 0));
+                    throw llmFailure({
+                        message: labeled('RATE_LIMIT', `Qoder 模型 "${model}" 的可用账号均在限流冷却中，最早 ${new Date(resetsAt).toLocaleString('en-GB', { hour12: false })} 恢复`),
+                        code: 'RATE_LIMIT',
+                        providerRetryAfterMs: Math.max(1, resetsAt - Date.now()),
+                    });
+                }
+            }
+            const firstBroken = this.pool.enabled().find(entry => broken.has(entry.id));
+            if (firstBroken !== undefined) {
+                throw new Error(`qoder-acp: account "${firstBroken.id}" is not ready: ${this.accountErrors.get(firstBroken.id)}`);
+            }
+            throw new Error('qoder-acp: every account is disabled; enable one in Settings → Qoder');
+        }
+        conv.accountId = pick.layout.id;
+        this.pool.markUsed(pick.layout.id);
+        return pick.layout;
+    }
+    /** Every configured account with live session counts and local sign-in identity. */
+    accounts() {
+        const sessions = new Map();
+        for (const conv of this.conversations.values()) {
+            if (conv.sessionId === undefined || conv.accountId === undefined)
+                continue;
+            sessions.set(conv.accountId, (sessions.get(conv.accountId) ?? 0) + 1);
+        }
+        const available = this.catalog.available().map(model => ({ id: model.id, name: model.name, enabled: model.enabled }));
+        return this.pool.list().map((layout) => {
+            const live = sessions.get(layout.id) ?? 0;
+            const error = this.accountErrors.get(layout.id);
+            const identity = this.resolveIdentitySync(layout);
+            const row = {
+                id: layout.id,
+                label: layout.label,
+                system: layout.system,
+                enabled: layout.enabled,
+                root: layout.root,
+                home: layout.declaredHome,
+                env: { ...layout.env },
+                homeDir: layout.homeDir,
+                configDir: this.qoderConfigDir(layout),
+                state: error !== undefined ? 'error' : live > 0 ? 'ready' : 'idle',
+                error,
+                sessions: live,
+                email: identity.email,
+                authMode: identity.authMode,
+                contextWindow: layout.contextWindow,
+                visibleModels: [...layout.visibleModels],
+                availableModels: available,
+                priority: layout.priority,
+                weight: layout.weight,
+                proxyUrl: proxyUrlFromEnv(layout.env),
+            };
+            return row;
+        });
+    }
+    /** Apply live runtime settings immediately and notify catalog observers. */
+    configure(patch) {
+        const next = { ...patch };
+        if (next.visibleModels !== undefined)
+            next.visibleModels = accountVisibleModels(next.visibleModels);
+        if (next.systemProfile !== undefined) {
+            next.systemProfile = {
+                env: { ...next.systemProfile.env },
+                contextWindow: Number(next.systemProfile.contextWindow) || 0,
+                visibleModels: accountVisibleModels(next.systemProfile.visibleModels),
+                priority: Number(next.systemProfile.priority) || 1,
+                weight: Number(next.systemProfile.weight) || 1,
+            };
+        }
+        if (next.maxConcurrentPerAccount !== undefined) {
+            next.maxConcurrentPerAccount = Math.max(1, Math.min(16, Math.round(next.maxConcurrentPerAccount) || 1));
+        }
+        if (next.accounts !== undefined)
+            next.accounts = next.accounts.map(profile => ({ ...profile }));
+        this.overrides = { ...this.overrides, ...next };
+        if (next.accounts !== undefined || next.useSystemAccount !== undefined || next.systemProfile !== undefined) {
+            this.pool.sync(this.resolveLayouts());
+            for (const layout of this.pool.list())
+                this.creditsReader.invalidate(layout.id);
+            void this.prepareAccounts();
+        }
+        const cached = this.catalog.lastObservedModels();
+        if (cached !== undefined) {
+            this.catalog.observe(cached, this.host.config.hiddenModels, this.effectiveVisibleModels());
+        }
+        this.host.onModelsChanged();
+        return this.status();
+    }
+    /** Latest context/queue snapshot of one DSH session. */
+    usage(sessionId) {
+        return this.sessionUsage.get(sessionId);
+    }
+    /**
+     * Authoritative context occupancy fraction in [0, 1] for DSH's context meter
+     * and auto-compaction trigger, derived from Qoder's `context_usage_ratio` or
+     * exact step token counts when the main ACP session is live on `model`.
+     */
+    contextOccupancy(sessionId, model) {
+        const conv = this.conversations.get(`${sessionId}|${MAIN_PURPOSE}`);
+        if (conv === undefined || conv.sessionId === undefined || conv.process?.alive !== true
+            || conv.opening || conv.turn !== undefined || conv.model !== model) {
+            return undefined;
+        }
+        const ratio = conv.usageTracker?.latestContextUsageRatio();
+        if (ratio !== undefined && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1)
+            return ratio;
+        const snap = this.sessionUsage.get(sessionId);
+        if (snap !== undefined && snap.model === model
+            && snap.contextTokens !== undefined && snap.contextWindow !== undefined && snap.contextWindow > 0) {
+            return Math.max(0, Math.min(1, snap.contextTokens / snap.contextWindow));
+        }
+        return undefined;
+    }
+    /**
+     * Read account-level plan and remaining credits (cached 2 minutes unless
+     * `force: true` is passed). Resolves the account from `accountId`, the
+     * account currently running `sessionId`, or the first signed-in enabled account.
+     */
+    async credits(query = {}) {
+        if (this.preparingAccounts !== undefined)
+            await this.preparingAccounts;
+        let layout;
+        if (query.accountId !== undefined && query.accountId.length > 0) {
+            layout = this.pool.get(query.accountId);
+            if (layout === undefined) {
+                return {
+                    status: 'error',
+                    updatedAt: new Date().toISOString(),
+                    accountId: query.accountId,
+                    accountLabel: query.accountId,
+                    error: `Unknown qoder account "${query.accountId}"`,
+                    groups: [],
+                };
+            }
+        }
+        else if (query.sessionId !== undefined && query.sessionId.length > 0) {
+            const boundId = this.accountForSession(query.sessionId);
+            if (boundId !== undefined)
+                layout = this.pool.get(boundId);
+        }
+        if (layout === undefined) {
+            const enabled = this.pool.enabled();
+            layout = enabled.find(entry => this.resolveIdentitySync(entry).email.length > 0) ?? enabled[0] ?? this.pool.list()[0];
+        }
+        if (layout === undefined) {
+            return {
+                status: 'error',
+                updatedAt: new Date().toISOString(),
+                accountId: '',
+                accountLabel: '',
+                error: '尚未配置可用账号',
+                groups: [],
+            };
+        }
+        let identity = this.resolveIdentitySync(layout);
+        if (identity.authMode === 'oauth' && (identity.email.length === 0 || identity.email === '已登录')) {
+            identity = await this.probeCliIdentity(layout, false);
+        }
+        const accountLabel = identity.email.length > 0 && identity.email !== '已登录'
+            ? identity.email
+            : (layout.label || layout.id);
+        let binary = this.binary;
+        if (binary === undefined) {
+            try {
+                binary = resolveQoderBinary(this.site.id, this.host.config.command);
+            }
+            catch (error) {
+                return {
+                    status: 'error',
+                    updatedAt: new Date().toISOString(),
+                    accountId: layout.id,
+                    accountLabel,
+                    error: error instanceof Error ? error.message : String(error),
+                    groups: [],
+                };
+            }
+        }
+        const configDir = this.qoderConfigDir(layout);
+        const overlay = this.accountOverlay(layout);
+        const envRecord = { ...this.host.config.extraEnv, ...layout.env };
+        const sig = accountAuthSignature(configDir, this.site.id, envRecord);
+        if (sig.length === 0 && identity.authMode === 'none') {
+            return {
+                status: 'error',
+                updatedAt: new Date().toISOString(),
+                accountId: layout.id,
+                accountLabel,
+                error: '账号未登录，请先在设置页点击「登录」完成授权',
+                groups: [],
+            };
+        }
+        return this.creditsReader.read({
+            accountId: layout.id,
+            accountLabel,
+            site: this.site.id,
+            binary,
+            qoderConfigDir: configDir,
+            envOverlay: overlay,
+            probeDir: join(this.configDir, 'quota-probe'),
+        }, { force: query.force === true });
+    }
+    /** Resident-process permits currently held. */
+    residentInUse() {
+        return this.residentSlots.inUse;
+    }
+    /** Current status for diagnostics and settings surfaces. */
+    status() {
+        return {
+            site: this.site.id,
+            provider: this.host.config.provider,
+            displayName: this.host.config.displayName,
+            state: this.state,
+            ...this.lastError !== undefined ? { error: this.lastError } : {},
+            ...this.binary !== undefined ? { binary: this.binary } : {},
+            ...this.version !== undefined ? { version: this.version } : {},
+            configDir: this.configDir,
+            contextWindow: this.contextWindow(),
+            configuredContextWindow: this.configuredContextWindow(),
+            defaultEffort: this.defaultEffort(),
+            mcpTransport: this.mcpTransport(),
+            maxConcurrentPerAccount: this.maxConcurrentPerAccount(),
+            rotateOnRateLimit: this.rotateOnRateLimit(),
+            models: this.catalog.list().map(model => ({ id: model.id, name: model.name, credits: model.credits })),
+            availableModels: this.catalog.available().map(model => ({ id: model.id, name: model.name, enabled: model.enabled })),
+            visibleModels: this.providerVisible(),
+            accounts: this.accounts(),
+            efforts: [...EFFORTS],
+            liveSessions: this.residentSlots.inUse,
+            activeTurns: [...this.conversations.values()].filter(conv => conv.turn !== undefined && !conv.turn.finished).length,
+            cleanupFailures: this.cleanupFailures,
+            ...this.lastTurn !== undefined ? { lastTurn: this.lastTurn } : {},
+        };
+    }
+    /** Resolve the CLI and bind the MCP bridge. */
+    async ensureReady() {
+        if (this.disposed)
+            throw new LlmError('Qoder provider was disposed', 'TRANSPORT');
+        if (this.binary !== undefined && this.bridge.listening)
+            return;
+        this.starting ??= this.start().finally(() => { this.starting = undefined; });
+        return this.starting;
+    }
+    /** Warm the CLI and read the model catalog without sending a prompt. */
+    async warmup() {
+        this.warming ??= this.runWarmup().finally(() => { this.warming = undefined; });
+        return this.warming;
+    }
+    /** Startup warmup: reuse cached catalog when binary signature matches. */
+    async warmupOnBoot() {
+        if (this.disposed)
+            return;
+        let binary;
+        try {
+            binary = resolveQoderBinary(this.site.id, this.host.config.command);
+        }
+        catch {
+            await this.warmup();
+            return;
+        }
+        const sig = binarySignature(binary);
+        if (this.catalog.hasFreshCacheFor(sig)) {
+            this.catalog.setBinarySignature(sig);
+            this.catalog.observed = true;
+            this.binary = binary;
+            this.version ??= this.catalog.cachedBinaryVersion();
+            this.state = 'ready';
+            this.lastError = undefined;
+            if (this.version === undefined) {
+                void readVersion(binary, this.host.runCommand).then((version) => {
+                    if (!this.disposed && version !== 'unknown') {
+                        this.version = version;
+                        this.catalog.setBinaryVersion(version);
+                    }
+                }).catch(() => { });
+            }
+            this.host.onModelsChanged();
+            this.host.log.info(`qoder-acp: loaded cached catalog (${this.catalog.list().length} model(s), skipped warmup probe)`);
+            return;
+        }
+        await this.warmup();
+    }
+    /** Wait for initial catalog discovery when warmup is enabled. */
+    async awaitInitialCatalog() {
+        if (this.catalog.observed || this.disposed)
+            return;
+        if (this.warming !== undefined) {
+            await this.warming.catch(() => { });
+            return;
+        }
+        if (!this.host.config.warmup)
+            return;
+        await this.warmup().catch((error) => {
+            this.host.log.warn(`qoder-acp: warmup failed: ${error instanceof Error ? error.message : String(error)}`);
+        });
+    }
+    async runWarmup() {
+        await this.ensureReady();
+        const conv = this.createConversation(`warmup-${randomBytes(6).toString('hex')}`, undefined, 'warmup', true);
+        try {
+            await this.openSession(conv, [], '', undefined, undefined);
+        }
+        finally {
+            conv.opening = false;
+            this.resetSession(conv);
+            this.conversations.delete(conv.key);
+            if (conv.retirement !== undefined)
+                await conv.retirement;
+        }
+    }
+    /** Stop every session, clear timers, close the bridge, and release semaphores. */
+    async dispose() {
+        if (this.disposed)
+            return;
+        this.disposed = true;
+        clearInterval(this.sweeper);
+        this.unregisterBudget();
+        if (this.starting !== undefined)
+            await this.starting.catch(() => undefined);
+        this.requestSlots.dispose();
+        this.residentSlots.dispose();
+        this.creditsReader.dispose();
+        for (const accountId of [...this.activeLogins.keys()]) {
+            this.cancelLogin(accountId);
+        }
+        for (const conv of this.conversations.values()) {
+            conv.turn?.abandon('The harness provider was unloaded.');
+            this.resetSession(conv);
+        }
+        this.conversations.clear();
+        this.tenants.clear();
+        await Promise.allSettled([...this.retirements]);
+        await this.bridge.close();
+    }
+    /**
+     * Stream one DSH model step. Only non-10605 rate limits (when
+     * `rotateOnRateLimit` is true and no output was produced) rotate accounts;
+     * 10605 queue risk control never rotates and surfaces immediately.
+     */
+    async *stream(options) {
+        let attempt = 0;
+        for (;;) {
+            attempt += 1;
+            let yielded = false;
+            let terminal;
+            let queueTerminal = false;
+            let caught;
+            try {
+                for await (const chunk of this.streamOnce(options)) {
+                    if (!yielded && terminal === undefined && chunk.type === 'finish' && chunk.reason.kind === 'error') {
+                        const failure = chunk.reason.failure;
+                        if (failure.code === 'RATE_LIMIT' || failure.isQueueLimit === true) {
+                            terminal = chunk;
+                            queueTerminal = failure.isQueueLimit === true || isQueueLimitError(failure);
+                            continue;
+                        }
+                    }
+                    yielded = true;
+                    yield chunk;
+                }
+            }
+            catch (error) {
+                caught = error;
+            }
+            const mapped = caught === undefined ? undefined : mapError(caught, this.site.id);
+            const failure = terminal?.reason.kind === 'error' ? terminal.reason.failure
+                : mapped instanceof LlmError ? mapped.failure : undefined;
+            const queueLimited = queueTerminal
+                || (failure !== undefined && failure.isQueueLimit === true)
+                || isQueueLimitError(mapped);
+            if (queueLimited) {
+                if (terminal !== undefined)
+                    yield terminal;
+                if (mapped !== undefined)
+                    throw mapped;
+                return;
+            }
+            if (failure?.code === 'RATE_LIMIT'
+                && !yielded
+                && options.signal?.aborted !== true
+                && !this.disposed
+                && this.rotateOnRateLimit()
+                && attempt < Math.max(1, this.pool.enabled().length)
+                && this.hasRotationCandidate(options.model)) {
+                this.host.log.warn(`qoder-acp: model "${options.model}" hit a non-10605 rate limit; rotating to the next eligible account`);
+                continue;
+            }
+            if (terminal !== undefined)
+                yield terminal;
+            if (mapped !== undefined)
+                throw mapped;
+            return;
+        }
+    }
+    async *streamOnce(options) {
+        const signal = options.signal;
+        const aborted = () => signal?.aborted === true;
+        const abortFinish = { type: 'finish', reason: { kind: 'aborted', failure: { message: 'Request aborted', code: 'ABORTED' } } };
+        if (aborted()) {
+            yield abortFinish;
+            return;
+        }
+        this.assertModelAllowed(options.model);
+        await this.ensureReady();
+        if (aborted()) {
+            yield abortFinish;
+            return;
+        }
+        const declaredPurpose = options.purpose;
+        const purpose = declaredPurpose !== undefined && declaredPurpose.length > 0 ? declaredPurpose : MAIN_PURPOSE;
+        const scope = options.sessionId;
+        const key = `${scope ?? `anon-${randomBytes(6).toString('hex')}`}|${purpose}`;
+        let releaseKey;
+        let releaseRequest;
+        let conv;
+        let sessionMutated = false;
+        try {
+            releaseKey = await this.mutex.acquire(key, this.maxIdleMs(), signal);
+            if (aborted()) {
+                yield abortFinish;
+                return;
+            }
+            if (!await this.requestSlots.acquire(this.admissionTimeoutMs(), signal)) {
+                if (aborted() || this.disposed) {
+                    yield abortFinish;
+                    return;
+                }
+                throw this.admissionFailure('request');
+            }
+            releaseRequest = () => this.requestSlots.release();
+            const existing = this.conversations.get(key);
+            if (existing !== undefined) {
+                existing.opening = true;
+                conv = existing;
+            }
+            else {
+                conv = this.createConversation(key, scope, purpose, true);
+            }
+            conv.lastUsed = Date.now();
+            const split = splitSystem(options);
+            const tools = toBridgeTools(options.tools);
+            conv.activeTools = tools;
+            conv.toolNames = new Set(tools.map(tool => tool.name));
+            conv.system = split.system;
+            const effort = this.effectiveEffort(options.model, asEffort(options.reasoningEffort) ?? this.defaultEffort());
+            const selectionChanged = conv.model !== options.model || conv.effort !== effort;
+            if (conv.turn !== undefined && conv.turn.pendingCalls.size > 0) {
+                if (selectionChanged) {
+                    this.dropTurn(conv, 'The model or effort changed while the turn was parked; rebuilding the session.');
+                }
+                else if (conv.sessionId === undefined || conv.process?.alive !== true) {
+                    this.dropTurn(conv, 'The ACP session ended while the harness ran the tools; rebuilding it.');
+                }
+                else if (conv.fingerprint !== this.fingerprint(split.system, tools)) {
+                    this.dropTurn(conv, 'The system prompt or tool schemas changed while the harness ran the tools; rebuilding the session.');
+                }
+                else if (!this.historyPrefixIntact(conv, split.messages)) {
+                    this.dropTurn(conv, 'The conversation history was compacted, edited, or rewritten; rebuilding the session.');
+                }
+                else {
+                    const resumed = await this.deliverResults(conv, split.messages, signal);
+                    if (resumed) {
+                        conv.knownIds = messageIds(split.messages);
+                        conv.knownDigests = split.messages.map(digestMessage);
+                        yield* this.pump(conv, options, effort);
+                        return;
+                    }
+                    this.dropTurn(conv, 'The conversation history changed; the harness restarted this turn.');
+                }
+            }
+            else if (conv.turn !== undefined) {
+                this.dropTurn(conv, 'Superseded by a newer request.');
+            }
+            // Model or effort changes rebuild the session before its next prompt.
+            if (conv.sessionId !== undefined && selectionChanged) {
+                this.resetSession(conv);
+                sessionMutated = true;
+            }
+            const plan = this.plan(conv, split.system, split.messages);
+            if (plan.rebuild) {
+                if (conv.sessionId !== undefined)
+                    sessionMutated = true;
+                this.resetSession(conv);
+            }
+            let needsReplay = plan.rebuild;
+            if (conv.sessionId === undefined) {
+                await this.openSession(conv, tools, split.system, signal, options.model);
+                sessionMutated = true;
+                needsReplay = true;
+            }
+            if (aborted()) {
+                if (sessionMutated)
+                    this.resetSession(conv);
+                yield abortFinish;
+                return;
+            }
+            if (conv.model !== options.model || conv.effort !== effort) {
+                if (await this.applySelection(conv, options.model, effort, signal))
+                    needsReplay = true;
+                sessionMutated = true;
+            }
+            if (aborted()) {
+                if (sessionMutated)
+                    this.resetSession(conv);
+                yield abortFinish;
+                return;
+            }
+            const prefix = toolPrefix(conv.serverName);
+            const replay = needsReplay ? trailingSplit(split.messages) : plan;
+            const blocks = needsReplay
+                ? await replayPrompt(split.system, prefix, replay.history, replay.input, this.host.readImage, REPLAY_BUDGET_BYTES)
+                : await inputPrompt(plan.input, prefix, this.host.readImage);
+            if (aborted()) {
+                if (sessionMutated)
+                    this.resetSession(conv);
+                yield abortFinish;
+                return;
+            }
+            conv.knownIds = messageIds(split.messages);
+            conv.knownDigests = split.messages.map(digestMessage);
+            validatePromptBlocks(blocks);
+            conv.toolCalls.clear();
+            conv.turn = new AcpTurn(conv.tag, ++conv.turnGeneration);
+            this.startPrompt(conv, blocks, signal);
+            yield* this.pump(conv, options, effort);
+        }
+        catch (error) {
+            if (aborted()) {
+                if (conv !== undefined && sessionMutated)
+                    this.resetSession(conv);
+                yield abortFinish;
+                return;
+            }
+            const mapped = mapError(error, this.site.id);
+            if (conv !== undefined && mapped instanceof LlmError) {
+                if (isQueueLimitError(mapped) || mapped.failure.code === 'RATE_LIMIT') {
+                    if (isQueueLimitError(mapped))
+                        this.suspendForQueueLimit(conv, options.model);
+                    else
+                        this.suspendForRateLimit(conv, options.model, mapped.failure.providerRetryAfterMs);
+                }
+                else if (isFatalProvisioning(mapped)) {
+                    this.resetSession(conv);
+                }
+            }
+            throw mapped;
+        }
+        finally {
+            if (releaseRequest !== undefined)
+                releaseRequest();
+            releaseKey?.();
+            if (conv !== undefined) {
+                conv.opening = false;
+                this.afterStep(conv);
+            }
+        }
+    }
+    admissionTimeoutMs() {
+        return this.host.admissionTimeoutMs ?? DEFAULT_ADMISSION_TIMEOUT_MS;
+    }
+    maxIdleMs() {
+        return this.host.config.maxIdleMs ?? 15 * 60_000;
+    }
+    cancelSettleMs() {
+        return this.host.cancelSettleMs ?? DEFAULT_CANCEL_SETTLE_MS;
+    }
+    retireGraceMs() {
+        return this.host.retireGraceMs ?? DEFAULT_RETIRE_GRACE_MS;
+    }
+    retireFinalWaitMs() {
+        return this.host.retireFinalWaitMs ?? DEFAULT_RETIRE_FINAL_WAIT_MS;
+    }
+    admissionFailure(kind) {
+        if (this.disposed)
+            return new LlmError('Qoder provider was disposed', 'TRANSPORT');
+        return llmFailure({
+            message: kind === 'request'
+                ? labeled('MAX_SESSIONS', `Qoder allows at most ${this.host.config.maxConcurrentRequests} concurrent model requests and none became free within ${this.admissionTimeoutMs()}ms.`)
+                : labeled('MAX_SESSIONS', `Qoder already keeps ${this.host.config.maxLiveSessions} ACP sessions alive and none closed within ${this.admissionTimeoutMs()}ms.`),
+            code: 'MAX_SESSIONS',
+        });
+    }
+    assertModelAllowed(model) {
+        if (!this.catalog.allows(model, this.host.config.hiddenModels, this.effectiveVisibleModels())) {
+            const advertised = this.catalog.advertisedIds();
+            throw new LlmError(labeled('UNKNOWN_MODEL', advertised.length > 0
+                ? `Qoder model "${model}" is not in the advertised catalog (${advertised.join(', ')}) or is pruned by hiddenModels/visibleModels.`
+                : `Qoder model "${model}" is pruned by hiddenModels/visibleModels.`), 'UNKNOWN_MODEL');
+        }
+    }
+    async start() {
+        this.state = 'starting';
+        try {
+            const binary = resolveQoderBinary(this.site.id, this.host.config.command);
+            const version = await readVersion(binary, this.host.runCommand);
+            await this.bridge.start();
+            if (this.disposed) {
+                await this.bridge.close();
+                return;
+            }
+            this.binary = binary;
+            this.catalog.setBinarySignature(binarySignature(binary));
+            this.catalog.setBinaryVersion(version);
+            this.version = version;
+            this.state = 'ready';
+            this.lastError = undefined;
+            this.host.log.info(`qoder-acp: ${this.site.loginCommandName} ${version} (${binary}), workspaces ${this.workspacesRoot}`);
+            this.host.onModelsChanged();
+        }
+        catch (error) {
+            this.state = 'error';
+            this.lastError = error instanceof Error ? error.message : String(error);
+            throw mapError(error, this.site.id);
+        }
+    }
+    createConversation(key, dshSessionId, purpose, opening = false) {
+        const conv = {
+            key,
+            purpose,
+            dshSessionId,
+            isSubagent: dshSessionId !== undefined && this.host.isSubagentSession?.(dshSessionId) === true,
+            tag: randomBytes(6).toString('hex'),
+            opening,
+            process: undefined,
+            runner: undefined,
+            sessionId: undefined,
+            tenantKey: undefined,
+            serverName: undefined,
+            configOptions: [],
+            advertisedIds: [],
+            fingerprint: undefined,
+            system: '',
+            advertisedTools: [],
+            activeTools: [],
+            toolNames: new Set(),
+            knownIds: undefined,
+            knownDigests: undefined,
+            issuedIds: new Set(),
+            toolCalls: new Map(),
+            turn: undefined,
+            turnGeneration: 0,
+            dirty: false,
+            lastUsed: Date.now(),
+            model: undefined,
+            effort: undefined,
+            responseModelId: undefined,
+            workspace: undefined,
+            accountId: undefined,
+            retiring: false,
+            retirement: undefined,
+            usageTracker: undefined,
+            hasExactStepUsage: false,
+            observedContextWindow: undefined,
+            stderrMark: 0,
+            lastPromptProgressAt: Date.now(),
+            queueSuspected: false,
+            queueTimer: undefined,
+        };
+        this.conversations.set(key, conv);
+        this.enforceCapacity(conv);
+        return conv;
+    }
+    listener(conv) {
+        return {
+            onUpdate: (update) => {
+                if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+                    this.recordToolCall(conv, update);
+                }
+                else if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
+                    conv.configOptions = update.configOptions;
+                }
+                else if (update.sessionUpdate === 'usage_update') {
+                    conv.usageTracker?.pushWireMeta(update._meta);
+                }
+                if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk'
+                    || update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+                    conv.lastPromptProgressAt = Date.now();
+                    if (conv.queueSuspected) {
+                        conv.queueSuspected = false;
+                        this.publishQueueFlag(conv);
+                    }
+                }
+                const responseModelId = update._meta?.[`${this.site.metaNamespace}/responseModelId`]
+                    ?? update._meta?.['qoder/responseModelId']
+                    ?? update._meta?.responseModelId;
+                if (typeof responseModelId === 'string')
+                    conv.responseModelId = responseModelId;
+                conv.turn?.onUpdate(update);
+            },
+            onPermission: request => this.answerPermission(conv, request),
+        };
+    }
+    recordToolCall(conv, update) {
+        const toolCallId = update.toolCallId;
+        if (toolCallId === undefined)
+            return;
+        const previous = conv.toolCalls.get(toolCallId);
+        const rawInput = mergeRawInput(previous?.rawInput, update.rawInput);
+        const meta = { ...previous?.meta, ...update._meta };
+        conv.toolCalls.set(toolCallId, {
+            toolCallId,
+            ...update.title !== undefined ? { title: update.title } : previous?.title !== undefined ? { title: previous.title } : {},
+            ...update.kind !== undefined ? { kind: update.kind } : previous?.kind !== undefined ? { kind: previous.kind } : {},
+            ...rawInput !== undefined ? { rawInput } : {},
+            ...Object.keys(meta).length > 0 ? { meta } : {},
+        });
+        if (conv.toolCalls.size > MAX_RECORDED_TOOL_CALLS) {
+            const oldest = conv.toolCalls.keys().next().value;
+            if (oldest !== undefined)
+                conv.toolCalls.delete(oldest);
+        }
+    }
+    async openSession(conv, tools, system, signal, model) {
+        const aborted = () => signal?.aborted === true;
+        if (conv.retirement !== undefined) {
+            const settled = await Promise.race([
+                conv.retirement.then(() => true),
+                delay(this.admissionTimeoutMs()).then(() => false),
+            ]);
+            if (!settled) {
+                throw llmFailure({
+                    message: labeled('PROCESS_CLEANUP_FAILED', 'The previous Qoder process did not exit; refusing to open a new session for this conversation.'),
+                    code: 'PROCESS_CLEANUP_FAILED',
+                });
+            }
+        }
+        if (!await this.residentSlots.acquire(this.admissionTimeoutMs(), signal)) {
+            if (aborted() || this.disposed)
+                throw new Error('Qoder session setup was aborted');
+            throw this.admissionFailure('resident');
+        }
+        let runner;
+        let opened = false;
+        try {
+            if (aborted())
+                throw new Error('Qoder session setup was aborted');
+            const account = this.accountFor(conv, model);
+            if (this.accountErrors.has(account.id)) {
+                throw new Error(`qoder-acp: account "${account.id}" is not ready: ${this.accountErrors.get(account.id)}`);
+            }
+            const workspace = createWorkspace(this.workspacesRoot, `${conv.tag}_${randomBytes(4).toString('hex')}`);
+            conv.workspace = workspace;
+            const qoderConfigDir = this.qoderConfigDir(account);
+            const serverName = `dsh_${randomBytes(8).toString('hex')}`;
+            const tenantKey = randomBytes(16).toString('hex');
+            const secret = this.bridge.mountSession(tenantKey);
+            conv.serverName = serverName;
+            conv.advertisedTools = [...tools];
+            conv.fingerprint = this.fingerprint(system, tools);
+            const proc = new AcpProcess({
+                argv: buildAcpArgv(this.binary, serverName),
+                cwd: workspace,
+                spawn: this.host.spawnAcp,
+                clientVersion: CLIENT_VERSION,
+                log: message => this.host.log.info(message),
+                env: this.accountOverlay(account),
+            });
+            runner = { proc, workspace, qoderConfigDir, released: false, retiring: false, retirement: undefined };
+            conv.runner = runner;
+            conv.process = proc;
+            const owned = runner;
+            proc.onLinkFailure(error => this.onLinkFailure(conv, owned, error));
+            proc.onExit(error => this.onExit(conv, owned, error));
+            conv.tenantKey = tenantKey;
+            this.tenants.set(tenantKey, conv);
+            await proc.start(120_000);
+            if (aborted())
+                throw new Error('Qoder session setup was aborted');
+            const mcpServers = [this.mcpServer(proc, tenantKey, serverName, secret)];
+            const result = await proc.newSession({ cwd: workspace, mcpServers }, this.listener(conv), 120_000);
+            if (aborted())
+                throw new Error('Qoder session setup was aborted');
+            conv.sessionId = result.sessionId;
+            conv.usageTracker = new TranscriptUsageTracker(resolveSessionTranscriptPath(qoderConfigDir, workspace, result.sessionId));
+            conv.hasExactStepUsage = false;
+            conv.observedContextWindow = undefined;
+            conv.configOptions = result.configOptions ?? [];
+            const advertised = (result.models?.availableModels ?? []).map(entry => typeof entry.modelId === 'string' ? entry.modelId : '').filter(id => id.length > 0);
+            conv.advertisedIds = advertised;
+            if (this.binary !== undefined)
+                this.catalog.setBinarySignature(binarySignature(this.binary));
+            if (advertised.length > 0 && this.catalog.observe(result.models?.availableModels, this.host.config.hiddenModels, this.effectiveVisibleModels(), result.configOptions)) {
+                this.host.onModelsChanged();
+            }
+            conv.model = undefined;
+            conv.effort = undefined;
+            conv.responseModelId = undefined;
+            conv.dirty = false;
+            conv.issuedIds.clear();
+            this.state = 'ready';
+            this.lastError = undefined;
+            opened = true;
+        }
+        finally {
+            if (!opened)
+                this.abandonOpen(conv, runner);
+        }
+    }
+    mcpServer(proc, tenantKey, serverName, secret) {
+        const mode = this.mcpTransport();
+        if (mode === 'http' || (mode === 'auto' && proc.supportsHttpMcp())) {
+            const http = {
+                name: serverName,
+                type: 'http',
+                url: `${this.bridge.url}/${tenantKey}`,
+                headers: [{ name: 'Authorization', value: `Bearer ${secret}` }],
+            };
+            return http;
+        }
+        const stdio = {
+            name: serverName,
+            type: 'stdio',
+            command: process.execPath,
+            args: [this.host.stdioBridgePath, `${this.bridge.url}/${tenantKey}`],
+            env: [{ name: 'DSH_MCP_SECRET', value: secret }],
+        };
+        return stdio;
+    }
+    answerPermission(conv, request) {
+        const toolCallId = request.toolCall?.toolCallId;
+        const recorded = toolCallId === undefined ? undefined : conv.toolCalls.get(toolCallId);
+        if (recorded === undefined) {
+            this.host.log.warn(`qoder-acp: refused permission for a tool call the host never reported (${toolCallId ?? 'none'})`);
+            return this.permissionOption(request, 'reject_once');
+        }
+        const reported = extractQoderToolName(recorded.meta, this.site.metaNamespace);
+        const claimed = extractQoderToolName(request.toolCall?._meta, this.site.metaNamespace);
+        if (reported !== undefined && claimed !== undefined && reported !== claimed) {
+            this.host.log.warn(`qoder-acp: refused permission with conflicting tool identity for ${toolCallId}: reported ${reported}, request claims ${claimed}`);
+            return this.permissionOption(request, 'reject_once');
+        }
+        const target = permissionTarget(effectiveToolCall(recorded, request.toolCall), conv.serverName, conv.toolNames, this.site.metaNamespace);
+        if (target === 'tool-call')
+            return this.permissionOption(request, 'allow_once');
+        this.host.log.warn(`qoder-acp: refused permission request outside the injected MCP server: ${reported ?? claimed ?? recorded.title ?? 'unknown'}`);
+        return this.permissionOption(request, 'reject_once');
+    }
+    permissionOption(request, kind) {
+        const option = request.options.find(candidate => candidate.kind === kind);
+        if (option === undefined) {
+            this.host.log.warn(`qoder-acp: permission request has no ${kind} option; answering cancelled`);
+            return { outcome: 'cancelled' };
+        }
+        return { outcome: 'selected', optionId: option.optionId };
+    }
+    /**
+     * Apply requested model and effort to a fresh session and verify read-back.
+     * After `model` is set, reasoning options are read from the UPDATED
+     * `configOptions` (models with no reasoning options skip effort entirely).
+     * One mismatch rebuilds once; a second mismatch raises `INVALID_MODEL_CONFIG`.
+     */
+    async applySelection(conv, model, effort, signal) {
+        const apply = async () => {
+            if (conv.advertisedIds.length > 0 && !conv.advertisedIds.includes(model)) {
+                throw new LlmError(labeled('UNKNOWN_MODEL', `Qoder does not offer model "${model}"; available: ${conv.advertisedIds.join(', ')}`), 'UNKNOWN_MODEL');
+            }
+            if (!this.servesModel(conv.accountId, model)) {
+                throw new LlmError(labeled('UNKNOWN_MODEL', `Qoder account "${conv.accountId ?? 'auto'}" is not allowed to serve model "${model}".`), 'UNKNOWN_MODEL');
+            }
+            let options = await this.setOption(conv, 'model', model);
+            const reasoningOption = options.find(option => option.id === 'reasoning_effort' || option.category === 'thought_level');
+            const values = extractEffortsFromConfigOptions(options);
+            let targetRaw;
+            if (reasoningOption !== undefined && values.length > 0) {
+                const nearest = nearestEffort(effort, effortsFromValues(values));
+                targetRaw = effortValueFor(values, nearest);
+            }
+            if (targetRaw !== undefined && reasoningOption !== undefined) {
+                options = await this.setOption(conv, reasoningOption.id, targetRaw);
+            }
+            this.verifySelection(options, model, targetRaw);
+        };
+        try {
+            await apply();
+        }
+        catch (error) {
+            if (!(error instanceof SelectionMismatch))
+                throw error;
+            this.host.log.warn(`qoder-acp: Qoder reported different session parameters (${error.message}); rebuilding the ACP session`);
+            await this.restart(conv, signal, model);
+            try {
+                await apply();
+            }
+            catch (second) {
+                if (!(second instanceof SelectionMismatch))
+                    throw second;
+                throw llmFailure({
+                    message: labeled('INVALID_MODEL_CONFIG', `Qoder did not apply the requested model parameters (${second.message}).`),
+                    code: 'INVALID_MODEL_CONFIG',
+                });
+            }
+            conv.model = model;
+            conv.effort = effort;
+            return true;
+        }
+        conv.model = model;
+        conv.effort = effort;
+        return false;
+    }
+    async setOption(conv, configId, value) {
+        const proc = conv.process;
+        const options = await proc.setConfigOption(conv.sessionId, configId, value);
+        conv.configOptions = options;
+        return options;
+    }
+    verifySelection(options, model, effortRaw) {
+        const appliedModel = axisValue(options, 'model');
+        if (appliedModel !== model)
+            throw new SelectionMismatch(`model ${appliedModel ?? 'none'} != ${model}`);
+        if (effortRaw !== undefined) {
+            const appliedEffort = reasoningValue(options);
+            if (appliedEffort !== effortRaw)
+                throw new SelectionMismatch(`reasoning_effort ${appliedEffort ?? 'none'} != ${effortRaw}`);
+        }
+    }
+    async restart(conv, _signal, model) {
+        const tools = conv.activeTools;
+        const system = conv.system;
+        this.resetSession(conv);
+        await this.openSession(conv, tools, system, undefined, model);
+    }
+    onLinkFailure(conv, runner, error) {
+        if (!this.disposed && !conv.retiring) {
+            this.state = 'error';
+            this.lastError = error.message;
+            this.host.log.warn(`qoder-acp: ACP link failed: ${error.message}`);
+        }
+        if (conv.runner === runner) {
+            this.detach(conv);
+            conv.runner = undefined;
+            conv.process = undefined;
+            this.clearSessionState(conv);
+            conv.advertisedTools = [];
+            conv.dirty = true;
+        }
+        this.startRetirement(conv, runner);
+    }
+    onExit(conv, runner, _error) {
+        if (runner.released)
+            return;
+        runner.released = true;
+        this.removeTranscriptDirs(runner.qoderConfigDir, runner.workspace);
+        this.removeWorkspacePath(runner.workspace);
+        this.residentSlots.release();
+        if (conv.runner === runner) {
+            this.detach(conv);
+            conv.runner = undefined;
+            conv.process = undefined;
+            this.clearSessionState(conv);
+            conv.advertisedTools = [];
+            conv.dirty = true;
+        }
+    }
+    fingerprint(system, tools) {
+        return digest({
+            provider: this.host.config.provider,
+            system,
+            tools: [...tools]
+                .sort((left, right) => left.name.localeCompare(right.name))
+                .map(tool => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })),
+        });
+    }
+    plan(conv, system, messages) {
+        const reusable = conv.sessionId !== undefined
+            && !conv.dirty
+            && conv.purpose === MAIN_PURPOSE
+            && conv.fingerprint === this.fingerprint(system, conv.activeTools)
+            && this.historyPrefixIntact(conv, messages);
+        if (reusable) {
+            const known = conv.knownIds;
+            let rest = messages.slice(known.length);
+            let skip = 0;
+            while (skip < rest.length && this.isOwn(conv, rest[skip]))
+                skip++;
+            rest = rest.slice(skip);
+            if (rest.length > 0 && rest.every(message => message.role === 'user' || message.role === 'developer' || message.role === 'system')) {
+                return { rebuild: false, history: [], input: rest };
+            }
+        }
+        return { rebuild: true, ...trailingSplit(messages) };
+    }
+    historyPrefixIntact(conv, messages) {
+        const knownIds = conv.knownIds;
+        const knownDigests = conv.knownDigests;
+        if (knownIds === undefined || knownDigests === undefined)
+            return false;
+        if (knownIds.length > messages.length)
+            return false;
+        return knownIds.every((id, index) => {
+            const message = messages[index];
+            return message !== undefined && message.id === id && digestMessage(message) === knownDigests[index];
+        });
+    }
+    isOwn(conv, message) {
+        if (message.role === 'assistant')
+            return message.source.kind === 'model' && message.source.provider === this.host.config.provider;
+        if (message.role === 'tool')
+            return conv.issuedIds.has(message.toolCallId);
+        return false;
+    }
+    /** Close the ACP session best-effort and retire its process. */
+    resetSession(conv) {
+        this.clearQueueTimer(conv);
+        this.clearConfigState(conv);
+        this.detach(conv);
+        const runner = conv.runner;
+        const sessionId = conv.sessionId;
+        conv.runner = undefined;
+        conv.process = undefined;
+        this.clearSessionState(conv);
+        if (runner === undefined || runner.released)
+            return;
+        if (sessionId !== undefined) {
+            void runner.proc.closeSession(sessionId).catch(() => undefined);
+        }
+        this.startRetirement(conv, runner);
+    }
+    clearConfigState(conv) {
+        conv.configOptions = [];
+        conv.advertisedIds = [];
+        conv.advertisedTools = [];
+        conv.dirty = false;
+        conv.model = undefined;
+        conv.effort = undefined;
+        conv.responseModelId = undefined;
+    }
+    startRetirement(conv, runner) {
+        if (runner.retiring)
+            return;
+        runner.retiring = true;
+        conv.retiring = true;
+        const retirement = runner.proc.retire(this.retireGraceMs(), this.retireFinalWaitMs()).then((outcome) => {
+            if (outcome === 'unconfirmed') {
+                this.cleanupFailures += 1;
+                this.state = 'error';
+                this.lastError = 'Qoder process cleanup failed: the child did not exit after the forced kill';
+                this.host.log.warn('qoder-acp: process exit unconfirmed; its resident permit stays occupied until the OS reports the exit');
+            }
+            if (conv.retirement === retirement) {
+                conv.retiring = false;
+                conv.retirement = undefined;
+            }
+            runner.retirement = undefined;
+            this.retirements.delete(retirement);
+        });
+        runner.retirement = retirement;
+        conv.retirement = retirement;
+        this.retirements.add(retirement);
+    }
+    abandonOpen(conv, runner) {
+        this.clearQueueTimer(conv);
+        this.detach(conv);
+        conv.runner = undefined;
+        conv.process = undefined;
+        this.clearSessionState(conv);
+        if (runner === undefined) {
+            this.residentSlots.release();
+            return;
+        }
+        if (runner.released)
+            return;
+        this.startRetirement(conv, runner);
+    }
+    clearSessionState(conv) {
+        this.clearQueueTimer(conv);
+        conv.sessionId = undefined;
+        conv.serverName = undefined;
+        conv.fingerprint = undefined;
+        conv.toolCalls.clear();
+        conv.knownIds = undefined;
+        conv.knownDigests = undefined;
+        conv.usageTracker = undefined;
+        conv.hasExactStepUsage = false;
+        conv.observedContextWindow = undefined;
+        conv.queueSuspected = false;
+        if (conv.purpose === MAIN_PURPOSE && conv.dshSessionId !== undefined) {
+            this.sessionUsage.delete(conv.dshSessionId);
+        }
+    }
+    removeWorkspacePath(directory) {
+        if (directory === undefined)
+            return;
+        try {
+            removeWorkspace(directory);
+        }
+        catch (error) {
+            this.host.log.warn(`qoder-acp: could not remove workspace ${directory}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    removeTranscriptDirs(qoderConfigDir, workspace) {
+        if (workspace === undefined)
+            return;
+        try {
+            removeWorkspaceTranscriptDirs(qoderConfigDir, workspace);
+        }
+        catch (error) {
+            this.host.log.warn(`qoder-acp: could not remove transcript dir for ${workspace}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    modelDisplayName(model) {
+        if (model.length === 0)
+            return undefined;
+        const name = this.catalog.find(model).name;
+        return name.length > 0 ? name : model;
+    }
+    detach(conv) {
+        if (conv.tenantKey !== undefined) {
+            this.tenants.delete(conv.tenantKey);
+            this.bridge.revokeSession(conv.tenantKey);
+        }
+        conv.tenantKey = undefined;
+    }
+    tryReserveAccountSlot(accountId) {
+        const active = this.activeRequestsByAccount.get(accountId) ?? 0;
+        if (active >= this.maxConcurrentPerAccount())
+            return false;
+        this.activeRequestsByAccount.set(accountId, active + 1);
+        return true;
+    }
+    releaseAccountSlot(accountId) {
+        const next = Math.max(0, (this.activeRequestsByAccount.get(accountId) ?? 0) - 1);
+        if (next === 0)
+            this.activeRequestsByAccount.delete(accountId);
+        else
+            this.activeRequestsByAccount.set(accountId, next);
+    }
+    /** Bounded per-account concurrency admission (`MAX_SESSIONS` on timeout). */
+    async acquireAccountSlot(accountId, timeoutMs, signal) {
+        if (accountId === undefined)
+            return () => undefined;
+        if (this.tryReserveAccountSlot(accountId)) {
+            let released = false;
+            return () => { if (!released) {
+                released = true;
+                this.releaseAccountSlot(accountId);
+            } };
+        }
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            if (signal?.aborted === true || this.disposed)
+                throw new Error('qoder-acp: per-account admission wait was aborted');
+            await delay(100);
+            if (this.tryReserveAccountSlot(accountId)) {
+                let released = false;
+                return () => { if (!released) {
+                    released = true;
+                    this.releaseAccountSlot(accountId);
+                } };
+            }
+        }
+        throw llmFailure({
+            message: labeled('MAX_SESSIONS', `Qoder account "${accountId}" already has ${this.maxConcurrentPerAccount()} concurrent model requests and none became free within ${timeoutMs}ms.`),
+            code: 'MAX_SESSIONS',
+        });
+    }
+    startQueueTimer(conv, turn) {
+        this.clearQueueTimer(conv);
+        const queueNoticeMs = Math.max(1_000, this.host.config.queueNoticeMs || DEFAULT_QUEUE_NOTICE_MS);
+        const intervalMs = Math.max(250, Math.min(2_000, Math.floor(queueNoticeMs / 4)));
+        const timer = setInterval(() => {
+            if (turn.finished || turn.settled || this.disposed) {
+                this.clearQueueTimer(conv);
+                return;
+            }
+            // Waiting on DSH tools is productive work, never Qoder queue pressure.
+            if (turn.pendingCalls.size === 0 && Date.now() - conv.lastPromptProgressAt >= queueNoticeMs) {
+                if (!conv.queueSuspected) {
+                    conv.queueSuspected = true;
+                    this.publishQueueFlag(conv);
+                }
+            }
+        }, intervalMs);
+        timer.unref?.();
+        conv.queueTimer = timer;
+    }
+    clearQueueTimer(conv) {
+        if (conv.queueTimer !== undefined) {
+            clearInterval(conv.queueTimer);
+            conv.queueTimer = undefined;
+        }
+    }
+    publishQueueFlag(conv) {
+        if (conv.purpose !== MAIN_PURPOSE || conv.dshSessionId === undefined)
+            return;
+        const existing = this.sessionUsage.get(conv.dshSessionId);
+        if (existing !== undefined) {
+            existing.queueSuspected = conv.queueSuspected;
+            existing.updatedAt = new Date().toISOString();
+            return;
+        }
+        if (!conv.queueSuspected)
+            return;
+        const model = conv.model ?? '';
+        const modelName = this.modelDisplayName(model);
+        this.sessionUsage.set(conv.dshSessionId, {
+            sessionId: conv.dshSessionId,
+            model,
+            ...modelName !== undefined ? { modelName } : {},
+            contextWindow: this.contextWindowFor(model || 'auto', conv.accountId),
+            queueSuspected: true,
+            updatedAt: new Date().toISOString(),
+        });
+    }
+    startPrompt(conv, blocks, signal) {
+        validatePromptBlocks(blocks);
+        const turn = conv.turn;
+        const proc = conv.process;
+        const sessionId = conv.sessionId;
+        conv.stderrMark = proc.stderrTail().length;
+        conv.lastPromptProgressAt = Date.now();
+        conv.queueSuspected = false;
+        const slotAccount = conv.accountId;
+        void this.acquireAccountSlot(slotAccount, this.admissionTimeoutMs(), signal).then((releaseSlot) => {
+            if (turn.settled || turn.finished || this.disposed || conv.process !== proc || conv.sessionId !== sessionId) {
+                releaseSlot();
+                if (!turn.settled && !turn.finished) {
+                    turn.settled = true;
+                    turn.events.push({ kind: 'error', error: new LlmError('Qoder session changed before the prompt started', 'TRANSPORT') });
+                }
+                return;
+            }
+            this.startQueueTimer(conv, turn);
+            proc.prompt(sessionId, blocks, this.maxIdleMs()).then((result) => {
+                turn.settled = true;
+                this.clearQueueTimer(conv);
+                if (conv.queueSuspected) {
+                    conv.queueSuspected = false;
+                    this.publishQueueFlag(conv);
+                }
+                turn.events.push({ kind: 'done', result });
+            }, (error) => {
+                turn.settled = true;
+                this.clearQueueTimer(conv);
+                turn.events.push({ kind: 'error', error: mapError(error, this.site.id) });
+            }).finally(() => {
+                releaseSlot();
+            });
+        }, (error) => {
+            turn.settled = true;
+            this.clearQueueTimer(conv);
+            turn.events.push({ kind: 'error', error: mapError(error, this.site.id) });
+        });
+    }
+    async inspectSilentFailure(proc, stderrMark, result) {
+        let tail = proc.stderrTail();
+        let stderrSlice = tail.length >= stderrMark ? tail.slice(stderrMark) : tail;
+        if (stderrSlice.trim().length === 0) {
+            // stdout and stderr are independent OS pipes; give stderr a brief tick to flush.
+            await delay(25);
+            tail = proc.stderrTail();
+            stderrSlice = tail.length >= stderrMark ? tail.slice(stderrMark) : tail;
+        }
+        return classifyAcpResult(result, stderrSlice, this.site.id);
+    }
+    async *pump(conv, options, effort) {
+        const turn = conv.turn;
+        const sessionId = conv.sessionId;
+        const stderrMark = conv.stderrMark;
+        const procForTurn = conv.process;
+        let finishKind;
+        let rateLimitFailure;
+        let queueFailure = false;
+        try {
+            for await (const chunk of pumpStep(turn, {
+                parkSettleMs: this.host.config.parkSettleMs ?? 250,
+                cancel: () => conv.process?.cancel(sessionId),
+                recordUsage: update => this.recordUsage(conv, options.model, effort, update),
+                consumeStepUsage: () => this.consumeStepUsage(conv, options.model, effort),
+                recordPromptResult: result => conv.usageTracker?.pushPromptResult(result),
+                inspectSilentFailure: result => this.inspectSilentFailure(procForTurn, stderrMark, result),
+            }, options.signal)) {
+                if (chunk.type === 'block-end' && chunk.block.type === 'tool-call')
+                    conv.issuedIds.add(chunk.block.id);
+                if (chunk.type === 'finish') {
+                    finishKind = chunk.reason.kind;
+                    conv.queueSuspected = false;
+                    this.publishQueueFlag(conv);
+                    if (chunk.reason.kind === 'error' && chunk.reason.failure.code === 'RATE_LIMIT') {
+                        rateLimitFailure = chunk.reason.failure;
+                        queueFailure = chunk.reason.failure.isQueueLimit === true;
+                    }
+                }
+                yield chunk;
+            }
+        }
+        catch (error) {
+            this.clearQueueTimer(conv);
+            conv.turn = undefined;
+            conv.dirty = true;
+            const mapped = mapError(error, this.site.id);
+            if (isQueueLimitError(mapped))
+                this.suspendForQueueLimit(conv, options.model);
+            throw mapped;
+        }
+        this.clearQueueTimer(conv);
+        if (finishKind === 'tool-calls')
+            return;
+        if (finishKind === 'aborted') {
+            conv.dirty = true;
+            await turnSettled(turn, this.cancelSettleMs());
+            this.resetSession(conv);
+        }
+        conv.turn = undefined;
+        if (queueFailure) {
+            this.suspendForQueueLimit(conv, options.model);
+        }
+        else if (rateLimitFailure !== undefined) {
+            this.suspendForRateLimit(conv, options.model, rateLimitFailure.providerRetryAfterMs);
+        }
+    }
+    recordUsage(conv, model, effort, update) {
+        if (update.size > 0)
+            conv.observedContextWindow = Math.round(update.size);
+        if (conv.purpose !== MAIN_PURPOSE)
+            return;
+        const contextTokens = Math.round(update.used);
+        const contextWindow = Math.round(update.size);
+        if (conv.hasExactStepUsage) {
+            if (conv.dshSessionId !== undefined) {
+                const existing = this.sessionUsage.get(conv.dshSessionId);
+                if (existing !== undefined)
+                    existing.contextWindow = contextWindow;
+            }
+            return;
+        }
+        this.lastTurn = {
+            model,
+            effort,
+            contextTokens,
+            contextWindow,
+            ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
+            queueSuspected: conv.queueSuspected,
+            at: new Date().toISOString(),
+        };
+        const sessionId = conv.dshSessionId;
+        if (sessionId === undefined)
+            return;
+        const existing = this.sessionUsage.get(sessionId);
+        const modelName = this.modelDisplayName(model);
+        const totalCredits = conv.usageTracker?.latestCredits() ?? existing?.totalCredits;
+        this.sessionUsage.set(sessionId, {
+            ...existing !== undefined ? existing : {},
+            sessionId,
+            model,
+            ...modelName !== undefined ? { modelName } : {},
+            contextTokens,
+            contextWindow,
+            ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
+            ...totalCredits !== undefined ? { totalCredits } : {},
+            queueSuspected: conv.queueSuspected,
+            updatedAt: new Date().toISOString(),
+        });
+    }
+    async consumeStepUsage(conv, model, effort) {
+        let batch = conv.usageTracker?.consumeStepBatch();
+        if (batch === undefined && conv.usageTracker?.hasTranscriptFile() === true) {
+            await delay(25);
+            batch = conv.usageTracker?.consumeStepBatch();
+        }
+        const contextWindow = conv.observedContextWindow ?? this.contextWindowFor(model, conv.accountId);
+        const trackerRatio = conv.usageTracker?.latestContextUsageRatio();
+        const trackerCredits = conv.usageTracker?.latestCredits();
+        const trackerModel = conv.usageTracker?.latestResponseModelId();
+        if (trackerModel !== undefined)
+            conv.responseModelId = trackerModel;
+        const accountLayout = conv.accountId !== undefined ? this.pool.get(conv.accountId) : undefined;
+        const accountIdentity = accountLayout !== undefined ? this.resolveIdentitySync(accountLayout) : undefined;
+        const accountLabel = accountIdentity !== undefined && accountIdentity.email.length > 0 && accountIdentity.email !== '已登录'
+            ? accountIdentity.email
+            : accountLayout?.label;
+        if (batch === undefined) {
+            // Qoder 1.2.4 often zeroes wire input/output token counts while still
+            // reporting `total_credits` and `context_usage_ratio`; surface both in
+            // `sessionUsage` so the composer pill and popover stay live.
+            if (conv.purpose === MAIN_PURPOSE && (trackerCredits !== undefined || trackerRatio !== undefined)) {
+                const existing = conv.dshSessionId !== undefined ? this.sessionUsage.get(conv.dshSessionId) : undefined;
+                const contextTokens = trackerRatio !== undefined
+                    ? Math.round(trackerRatio * contextWindow)
+                    : existing?.contextTokens;
+                if (trackerCredits !== undefined && trackerCredits > 0 && conv.accountId !== undefined) {
+                    this.creditsReader.markStaleAfterSpend(conv.accountId);
+                }
+                this.lastTurn = {
+                    model,
+                    effort,
+                    ...contextTokens !== undefined ? { contextTokens } : {},
+                    contextWindow,
+                    ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
+                    ...trackerCredits !== undefined ? { totalCredits: trackerCredits } : {},
+                    queueSuspected: conv.queueSuspected,
+                    at: new Date().toISOString(),
+                };
+                if (conv.dshSessionId !== undefined) {
+                    const modelName = this.modelDisplayName(model);
+                    this.sessionUsage.set(conv.dshSessionId, {
+                        sessionId: conv.dshSessionId,
+                        model,
+                        ...modelName !== undefined ? { modelName } : {},
+                        ...contextTokens !== undefined ? { contextTokens } : {},
+                        contextWindow,
+                        ...trackerRatio !== undefined ? { contextUsageRatio: trackerRatio } : {},
+                        ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
+                        ...trackerCredits !== undefined ? { totalCredits: trackerCredits } : {},
+                        ...conv.accountId !== undefined ? { accountId: conv.accountId } : {},
+                        ...accountLabel !== undefined ? { accountLabel } : {},
+                        queueSuspected: conv.queueSuspected,
+                        updatedAt: new Date().toISOString(),
+                    });
+                }
+            }
+            return undefined;
+        }
+        if (batch.sample.responseModelId !== undefined) {
+            conv.responseModelId = batch.sample.responseModelId;
+        }
+        const usage = toTokenUsage(batch);
+        const rawContextTokens = promptContextTokens(usage);
+        const ratio = batch.sample.contextUsageRatio ?? trackerRatio;
+        const contextTokens = rawContextTokens > 0
+            ? rawContextTokens
+            : (ratio !== undefined ? Math.round(ratio * contextWindow) : 0);
+        const effectiveRatio = ratio ?? (contextWindow > 0 ? Math.min(1, contextTokens / contextWindow) : undefined);
+        conv.hasExactStepUsage = true;
+        const totalCredits = batch.sample.totalCredits ?? trackerCredits;
+        if (totalCredits !== undefined && totalCredits > 0 && conv.accountId !== undefined) {
+            this.creditsReader.markStaleAfterSpend(conv.accountId);
+        }
+        if (conv.purpose === MAIN_PURPOSE) {
+            this.lastTurn = {
+                model,
+                effort,
+                contextTokens,
+                contextWindow,
+                ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
+                ...totalCredits !== undefined ? { totalCredits } : {},
+                queueSuspected: conv.queueSuspected,
+                at: new Date().toISOString(),
+            };
+            if (conv.dshSessionId !== undefined) {
+                const modelName = this.modelDisplayName(model);
+                this.sessionUsage.set(conv.dshSessionId, {
+                    sessionId: conv.dshSessionId,
+                    model,
+                    ...modelName !== undefined ? { modelName } : {},
+                    contextTokens,
+                    contextWindow,
+                    ...effectiveRatio !== undefined ? { contextUsageRatio: effectiveRatio } : {},
+                    inputTokens: usage.inputTokens,
+                    outputTokens: usage.outputTokens,
+                    ...usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {},
+                    ...usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {},
+                    ...conv.responseModelId !== undefined ? { responseModelId: conv.responseModelId } : {},
+                    ...totalCredits !== undefined ? { totalCredits } : {},
+                    ...conv.accountId !== undefined ? { accountId: conv.accountId } : {},
+                    ...accountLabel !== undefined ? { accountLabel } : {},
+                    queueSuspected: conv.queueSuspected,
+                    updatedAt: new Date().toISOString(),
+                });
+            }
+        }
+        return usage;
+    }
+    async deliverResults(conv, messages, signal) {
+        const turn = conv.turn;
+        const prefix = toolPrefix(conv.serverName);
+        const results = new Map();
+        let last = -1;
+        messages.forEach((message, index) => {
+            if (message.role === 'tool' && turn.pendingCalls.has(message.toolCallId)) {
+                results.set(message.toolCallId, message);
+                last = Math.max(last, index);
+            }
+        });
+        if (results.size !== turn.pendingCalls.size)
+            return false;
+        const extras = messages.slice(last + 1);
+        if (extras.some(message => message.role === 'assistant' || message.role === 'tool'))
+            return false;
+        const extraText = extras.length > 0 ? renderTranscript(extras, prefix) : '';
+        const pending = [...turn.pendingCalls.values()];
+        turn.pendingCalls.clear();
+        if (turn.finished || turn.settled || !isTurnLive(turn)) {
+            for (const call of pending) {
+                call.result.resolve({ content: [{ type: 'text', text: 'The harness restarted this turn; these results are delivered as new input.' }], isError: true });
+            }
+            const transcript = renderTranscript(pending.map(call => results.get(call.id)), prefix);
+            const text = `${transcript}${extraText ? `\n\n${extraText}` : ''}\n\nContinue the task with these tool results.`;
+            validatePromptBlocks([{ type: 'text', text }]);
+            conv.toolCalls.clear();
+            conv.turn = new AcpTurn(conv.tag, ++conv.turnGeneration);
+            this.startPrompt(conv, [{ type: 'text', text }], signal);
+            return true;
+        }
+        conv.process?.touch(conv.sessionId);
+        for (const [index, call] of pending.entries()) {
+            const message = results.get(call.id);
+            const result = await this.toBridgeResult(message.content, prefix, message.isError === true);
+            if (index === pending.length - 1 && extraText.length > 0)
+                result.content.push({ type: 'text', text: `\n\n${extraText}` });
+            call.result.resolve(result);
+        }
+        return true;
+    }
+    async toBridgeResult(content, prefix, isError) {
+        const items = [];
+        for (const block of content) {
+            if (block.type === 'text') {
+                if (block.text.length > 0)
+                    items.push({ type: 'text', text: block.text });
+            }
+            else if (block.type === 'image' && block.offloaded !== true && this.host.canReadImages()) {
+                const image = await this.host.readImage(block);
+                if (image !== undefined)
+                    items.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+                else
+                    items.push({ type: 'text', text: `[image ${block.attachment.attachmentId} unavailable]` });
+            }
+            else {
+                const rendered = renderTranscript([{ role: 'user', content: [block] }], prefix);
+                if (rendered.length > 0)
+                    items.push({ type: 'text', text: rendered });
+            }
+        }
+        if (items.length === 0)
+            items.push({ type: 'text', text: '(no output)' });
+        return { content: items, ...isError ? { isError: true } : {} };
+    }
+    dropTurn(conv, reason) {
+        const turn = conv.turn;
+        if (turn === undefined)
+            return;
+        this.clearQueueTimer(conv);
+        if (!turn.finished && conv.sessionId !== undefined)
+            conv.process?.cancel(conv.sessionId);
+        turn.abandon(reason);
+        conv.turn = undefined;
+        conv.dirty = true;
+    }
+    afterStep(conv) {
+        conv.lastUsed = Date.now();
+        const idle = conv.turn === undefined;
+        if (idle && (conv.purpose !== MAIN_PURPOSE || conv.key.startsWith('anon-'))) {
+            this.resetSession(conv);
+            this.conversations.delete(conv.key);
+        }
+    }
+    listTools(tenantKey) {
+        const conv = this.tenants.get(tenantKey);
+        return conv === undefined ? [] : conv.advertisedTools;
+    }
+    async callTool(request) {
+        const conv = this.tenants.get(request.tenantKey);
+        const turn = conv?.turn;
+        if (conv === undefined || turn === undefined || turn.finished) {
+            return { content: [{ type: 'text', text: 'No harness turn is waiting for this tool call.' }], isError: true };
+        }
+        if (!conv.toolNames.has(request.name)) {
+            return { content: [{ type: 'text', text: `The harness has no tool named ${request.name}.` }], isError: true };
+        }
+        conv.lastPromptProgressAt = Date.now();
+        if (conv.queueSuspected) {
+            conv.queueSuspected = false;
+            this.publishQueueFlag(conv);
+        }
+        conv.process?.touch(conv.sessionId);
+        const call = turn.park(request.name, request.arguments);
+        return this.awaitCall(conv, turn, call, request.signal);
+    }
+    async awaitCall(conv, turn, call, signal) {
+        let onAbort;
+        const aborted = new Promise((resolve) => {
+            onAbort = () => resolve('aborted');
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+            if (signal.aborted)
+                return { content: [{ type: 'text', text: 'The tool call was cancelled.' }], isError: true };
+            const outcome = await Promise.race([call.result.promise, aborted]);
+            if (outcome === 'aborted')
+                return { content: [{ type: 'text', text: 'The tool call was cancelled.' }], isError: true };
+            if (conv.turn !== turn || conv.turn.generation !== call.turn.generation) {
+                return { content: [{ type: 'text', text: 'This tool call was discarded because the conversation moved on.' }], isError: true };
+            }
+            return outcome;
+        }
+        finally {
+            if (onAbort !== undefined)
+                signal.removeEventListener('abort', onAbort);
+            conv.lastPromptProgressAt = Date.now();
+        }
+    }
+    oldestIdleConversation(except) {
+        let oldest;
+        for (const conv of this.conversations.values()) {
+            if (conv === except || conv.opening || conv.turn !== undefined || conv.runner === undefined || conv.runner.retiring)
+                continue;
+            if (oldest === undefined || conv.lastUsed < oldest.lastUsed)
+                oldest = conv;
+        }
+        return oldest;
+    }
+    sweep() {
+        const mainTtl = this.host.config.idleSessionTtlMs ?? 8 * 60_000;
+        const subTtl = this.host.config.subagentSessionTtlMs ?? DEFAULT_SUBAGENT_SESSION_TTL_MS;
+        const now = Date.now();
+        for (const conv of [...this.conversations.values()]) {
+            const ttl = conv.isSubagent ? Math.min(mainTtl, subTtl) : mainTtl;
+            if (!conv.opening && conv.turn === undefined && now - conv.lastUsed > ttl) {
+                this.resetSession(conv);
+                this.conversations.delete(conv.key);
+            }
+        }
+        rebalanceGlobalResidents();
+    }
+    enforceCapacity(except) {
+        const max = this.host.config.maxLiveSessions;
+        const idle = [...this.conversations.values()]
+            .filter(conv => conv !== except && !conv.opening && conv.turn === undefined)
+            .sort((a, b) => a.lastUsed - b.lastUsed);
+        while (this.conversations.size > max && idle.length > 0) {
+            const victim = idle.shift();
+            this.resetSession(victim);
+            this.conversations.delete(victim.key);
+        }
+        rebalanceGlobalResidents();
+    }
+}
+/**
+ * Enforce prompt text budget and per-image byte ceiling on every outgoing prompt.
+ * @param blocks - outgoing prompt content blocks.
+ */
+export function validatePromptBlocks(blocks) {
+    let textBytes = 0;
+    for (const block of blocks) {
+        if (block.type === 'text') {
+            textBytes += Buffer.byteLength(block.text, 'utf8');
+            continue;
+        }
+        const imageBytes = Buffer.byteLength(block.data, 'utf8');
+        if (imageBytes > MAX_PROMPT_IMAGE_BYTES) {
+            throw llmFailure({
+                message: labeled('IMAGE_TOO_LARGE', `Prompt image is ${imageBytes} bytes (base64), above the ${MAX_PROMPT_IMAGE_BYTES}-byte Qoder per-image limit.`),
+                code: 'IMAGE_TOO_LARGE',
+            });
+        }
+    }
+    if (textBytes > MAX_REPLAY_BYTES) {
+        throw new LlmError(labeled('CONTEXT_WINDOW_EXCEEDED', `The outgoing prompt text is ${textBytes} bytes, above the ${MAX_REPLAY_BYTES}-byte Qoder transport ceiling.`), 'CONTEXT_WINDOW_EXCEEDED');
+    }
+}
+/** Early DSH 0.2 releases lack `LlmError.fromFailure`; fall back to the constructor. */
+function llmFailure(failure, options) {
+    if (typeof LlmError.fromFailure === 'function')
+        return LlmError.fromFailure(failure, options);
+    return new LlmError(failure.message, failure.code, { ...failure, ...options });
+}
+function queueLimitFailure(message, providerRetryAfterMs) {
+    const failure = llmFailure({
+        message,
+        code: 'RATE_LIMIT',
+        providerRetryAfterMs,
+    });
+    queueLimitErrors.add(failure);
+    return failure;
+}
+function mergeRawInput(existing, incoming) {
+    if (incoming === undefined)
+        return existing;
+    const incomingRecord = asRecord(incoming);
+    const existingRecord = asRecord(existing);
+    if (incomingRecord !== undefined && Object.keys(incomingRecord).length === 0
+        && existingRecord !== undefined && Object.keys(existingRecord).length > 0)
+        return existing;
+    return incoming;
+}
+function effectiveToolCall(recorded, requestToolCall) {
+    const requestRaw = requestToolCall?.rawInput;
+    const rawInput = (recorded.rawInput === undefined || isEmptyRecord(recorded.rawInput)) && requestRaw !== undefined
+        ? requestRaw
+        : recorded.rawInput;
+    const title = recorded.title ?? requestToolCall?.title;
+    return {
+        toolCallId: recorded.toolCallId,
+        ...title !== undefined ? { title } : {},
+        ...recorded.kind !== undefined ? { kind: recorded.kind } : requestToolCall?.kind !== undefined ? { kind: requestToolCall.kind } : {},
+        ...rawInput !== undefined ? { rawInput } : {},
+        meta: { ...recorded.meta, ...requestToolCall?._meta },
+    };
+}
+function isEmptyRecord(value) {
+    const record = asRecord(value);
+    return record !== undefined && Object.keys(record).length === 0;
+}
+function digestMessage(message) {
+    return digest(message);
+}
+function isTurnLive(turn) {
+    const head = turn.events.peek();
+    return head?.kind !== 'done' && head?.kind !== 'error';
+}
+function messageIds(messages) {
+    return messages.map(message => message.id ?? '');
+}
+async function turnSettled(turn, deadlineMs) {
+    const deadline = Date.now() + deadlineMs;
+    while (Date.now() < deadline) {
+        if (turn.finished || turn.settled)
+            return;
+        await delay(50);
+    }
+}
+function trailingSplit(messages) {
+    let cut = messages.length;
+    while (cut > 0) {
+        const role = messages[cut - 1]?.role;
+        if (role !== 'user' && role !== 'developer' && role !== 'system')
+            break;
+        cut--;
+    }
+    return { history: messages.slice(0, cut), input: messages.slice(cut) };
+}
+/** A read-back that differs from the requested parameter set. */
+class SelectionMismatch extends Error {
+    name = 'SelectionMismatch';
+}
+function axisValue(options, id) {
+    const option = options.find(candidate => candidate.id === id);
+    return typeof option?.currentValue === 'string' ? option.currentValue : undefined;
+}
+function reasoningValue(options) {
+    const option = options.find(candidate => candidate.id === 'reasoning_effort' || candidate.category === 'thought_level');
+    return typeof option?.currentValue === 'string' ? option.currentValue : undefined;
+}
+function toBridgeTools(tools) {
+    return (tools ?? []).filter(tool => tool.deferLoading !== true).map(tool => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.parameters.type === undefined ? { type: 'object', ...tool.parameters } : tool.parameters,
+    }));
+}
+function isFatalProvisioning(error) {
+    return error instanceof LlmError && (error.code === 'INVALID_MODEL_CONFIG' || error.code === 'UNKNOWN_MODEL');
+}
+/**
+ * Map arbitrary Qoder/ACP failures onto DSH's stable `LlmError` taxonomy using
+ * `classifyQoderError`, preserving `isQueueLimit` via a WeakSet so `stream()`
+ * never rotates accounts on 10605 queue risk control.
+ * @param error - thrown failure.
+ * @param site - Qoder site for login hints and `_meta` namespace.
+ * @returns mapped `LlmError` (or original `LlmError`).
+ */
+export function mapError(error, site) {
+    if (isQueueLimitError(error))
+        return error;
+    if (error instanceof LlmError)
+        return error;
+    const classified = classifyQoderError(error, site);
+    const f = {
+        message: classified.message,
+        code: classified.code,
+        ...classified.status !== undefined ? { status: classified.status } : {},
+        ...classified.providerRetryAfterMs !== undefined ? { providerRetryAfterMs: classified.providerRetryAfterMs } : {},
+    };
+    const opts = { cause: error };
+    const mapped = typeof LlmError.fromFailure === 'function'
+        ? LlmError.fromFailure(f, opts)
+        : new LlmError(f.message, f.code, { ...f, ...opts });
+    if (classified.isQueueLimit === true)
+        queueLimitErrors.add(mapped);
+    return mapped;
+}

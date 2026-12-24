@@ -1,0 +1,622 @@
+/**
+ * Per-step token usage extraction and incremental Qoder transcript reader.
+ *
+ * Qoder's ACP server reports per-turn token totals and per-model breakdowns on
+ * `session/prompt` results in two parallel shapes:
+ * - `result.usage`: `{ inputTokens, outputTokens, totalTokens, cachedReadTokens, cachedWriteTokens }`
+ * - `result._meta.quota`:
+ *   - `token_count`: `{ input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens }`
+ *   - `model_usage`: `[{ model, token_count: {...} }]`
+ *   - `total_credits` (merged by the ACP prompt wrapper via `readSessionQuota`)
+ *
+ * Both `inputTokens` and `input_tokens` originate from Anthropic-style
+ * `usage.input_tokens` in Qoder's runtime — they are already uncached input
+ * tokens, disjoint from `cache_read_input_tokens` and
+ * `cache_creation_input_tokens` (unlike OpenAI `prompt_tokens`, which is
+ * inclusive and from which cache hits/writes must be subtracted).
+ *
+ * Qoder also persists Anthropic-shaped assistant records synchronously to
+ * `<qoderConfigDir>/projects/<slug>/<sessionId>.jsonl` where `message.id` is the
+ * model message id and `message.usage` uses snake_case `input_tokens`,
+ * `cache_read_input_tokens`, and `cache_creation_input_tokens`.
+ * {@link TranscriptUsageTracker} combines incremental JSONL reads with wire
+ * `_meta` frames and prompt-result summaries without double counting.
+ * @module dsh-llm-qoder-acp/usage
+ */
+import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+/** Qoder `PathUtils` project directory slug byte/length ceiling (`Dg` in CLI 1.2.4). */
+const MAX_PROJECT_SLUG_LENGTH = 200;
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function finiteNonNegative(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+function finiteUnitRatio(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1 ? value : undefined;
+}
+function firstPositive(...values) {
+    for (const value of values) {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0)
+            return value;
+    }
+    return 0;
+}
+function firstNonNegative(...values) {
+    for (const value of values) {
+        const num = finiteNonNegative(value);
+        if (num !== undefined)
+            return num;
+    }
+    return undefined;
+}
+function sumTokenDetails(details, keys) {
+    const list = Array.isArray(details) ? details : [details];
+    let sum = 0;
+    for (const entry of list) {
+        if (!isRecord(entry))
+            continue;
+        for (const key of keys) {
+            const value = finiteNonNegative(entry[key]);
+            if (value !== undefined) {
+                sum += value;
+                break;
+            }
+        }
+    }
+    return sum;
+}
+function nonEmptyString(value) {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+/**
+ * Compress a canonical workspace path into Qoder's `<configDir>/projects`
+ * directory slug (`Dg` in `@qoder-ai/qodercli` 1.2.4):
+ * every non-alphanumeric character becomes `-`; strings of 200 JS code units
+ * or fewer pass through unchanged, and longer slugs truncate to 200 code
+ * units and append `-<djb2 hash base36>`.
+ * @param canonicalWorkspacePath - resolved workspace path.
+ * @returns directory slug.
+ */
+export function compressWorkspacePathName(canonicalWorkspacePath) {
+    const slug = canonicalWorkspacePath.replace(/[^a-zA-Z0-9]/g, '-');
+    if (slug.length <= MAX_PROJECT_SLUG_LENGTH)
+        return slug;
+    let hash = 5381;
+    for (let i = 0; i < canonicalWorkspacePath.length; i++) {
+        hash = (33 * hash) ^ canonicalWorkspacePath.charCodeAt(i);
+    }
+    return `${slug.slice(0, MAX_PROJECT_SLUG_LENGTH)}-${Math.abs(hash).toString(36)}`;
+}
+/**
+ * Resolve `<qoderConfigDir>/projects/<slug>` for a session workspace.
+ * @param qoderConfigDir - Qoder global config directory (`~/.qoder-cn` or `~/.qoder` or `QODER*_CONFIG_DIR`).
+ * @param workspacePath - session scratch workspace path.
+ * @returns project transcript directory path.
+ */
+export function resolveProjectTranscriptDir(qoderConfigDir, workspacePath) {
+    return join(qoderConfigDir, 'projects', compressWorkspacePathName(workspacePath));
+}
+/**
+ * Resolve `<qoderConfigDir>/projects/<slug>/<acpSessionId>.jsonl`.
+ * @param qoderConfigDir - Qoder global config directory.
+ * @param workspacePath - session scratch workspace path.
+ * @param acpSessionId - Qoder ACP session id.
+ * @returns transcript JSONL file path.
+ */
+export function resolveSessionTranscriptPath(qoderConfigDir, workspacePath, acpSessionId) {
+    return join(resolveProjectTranscriptDir(qoderConfigDir, workspacePath), `${acpSessionId}.jsonl`);
+}
+/**
+ * Remove a scratch workspace's `projects/<slug>` transcript directory after
+ * its ACP process has exited.
+ * @param projectTranscriptDir - directory returned by {@link resolveProjectTranscriptDir}.
+ */
+export function removeProjectTranscriptDir(projectTranscriptDir) {
+    if (projectTranscriptDir === undefined || projectTranscriptDir.trim().length === 0)
+        return;
+    rmSync(projectTranscriptDir, { recursive: true, force: true });
+}
+/**
+ * Remove Qoder's `projects/<slug>` transcript directories for both the logical
+ * workspace path and its symlink-resolved `realpathSync` path (on macOS,
+ * `/var/folders/...` vs `/private/var/folders/...` produce distinct slugs
+ * depending on whether Qoder runs via ACP or interactive TUI).
+ * @param qoderConfigDir - Qoder global config directory.
+ * @param workspacePath - workspace directory path.
+ */
+export function removeWorkspaceTranscriptDirs(qoderConfigDir, workspacePath) {
+    if (workspacePath === undefined || workspacePath.trim().length === 0)
+        return;
+    const logical = resolveProjectTranscriptDir(qoderConfigDir, workspacePath);
+    removeProjectTranscriptDir(logical);
+    try {
+        const resolved = realpathSync(workspacePath);
+        if (resolved !== workspacePath) {
+            const canonical = resolveProjectTranscriptDir(qoderConfigDir, resolved);
+            if (canonical !== logical)
+                removeProjectTranscriptDir(canonical);
+        }
+    }
+    catch {
+        // Workspace may already have been removed; logical path was cleaned above.
+    }
+}
+/**
+ * Extract one disjoint {@link StepUsageSample} from Qoder's raw and/or
+ * normalized usage objects.
+ *
+ * OpenAI-style payloads (`prompt_tokens`, `inputTokensDetails`,
+ * `prompt_cache_*`) report inclusive input and have `cacheRead + cacheWrite`
+ * subtracted. Anthropic-style payloads (`input_tokens` / camelCase `inputTokens`
+ * from Qoder's Anthropic-normalized pipeline without OpenAI markers) already
+ * report uncached input and are kept as-is.
+ * @param rawUsage - raw or primary usage object.
+ * @param normalizedUsage - optional secondary normalized usage object.
+ * @param meta - optional message id, backend model id, and cumulative credits.
+ * @returns normalized sample, or undefined when no non-zero token counts exist.
+ */
+export function extractUsageSample(rawUsage, normalizedUsage, meta) {
+    const raw = isRecord(rawUsage) ? rawUsage : (isRecord(normalizedUsage) ? normalizedUsage : undefined);
+    const norm = isRecord(normalizedUsage) ? normalizedUsage : raw;
+    if (raw === undefined || norm === undefined)
+        return undefined;
+    const promptDetails = isRecord(raw.prompt_tokens_details) ? raw.prompt_tokens_details : undefined;
+    const completionDetails = isRecord(raw.completion_tokens_details)
+        ? raw.completion_tokens_details
+        : (isRecord(raw.output_tokens_details) ? raw.output_tokens_details : undefined);
+    const normCompletionDetails = isRecord(norm.completion_tokens_details)
+        ? norm.completion_tokens_details
+        : (isRecord(norm.output_tokens_details) ? norm.output_tokens_details : undefined);
+    const cacheRead = Math.round(firstPositive(raw.cache_read_input_tokens, raw.cacheReadInputTokens, raw.cachedReadTokens, norm.cache_read_input_tokens, norm.cacheReadInputTokens, norm.cachedReadTokens, sumTokenDetails(raw.inputTokensDetails, ['cached_tokens', 'cachedTokens', 'cache_read_tokens']), sumTokenDetails(norm.inputTokensDetails, ['cached_tokens', 'cachedTokens', 'cache_read_tokens']), promptDetails?.cached_tokens, raw.prompt_cache_hit_tokens, raw.cached_tokens));
+    const cacheWrite = Math.round(firstPositive(raw.cache_creation_input_tokens, raw.cacheCreationInputTokens, raw.cachedWriteTokens, norm.cache_creation_input_tokens, norm.cacheCreationInputTokens, norm.cachedWriteTokens, raw.prompt_cache_write_tokens, raw.prompt_cache_write_tokens));
+    const grossInput = firstNonNegative(raw.inputTokens, norm.inputTokens, raw.prompt_tokens, norm.prompt_tokens, raw.input_tokens, norm.input_tokens, raw.promptTokens, norm.promptTokens);
+    const rawOutput = firstNonNegative(raw.outputTokens, norm.outputTokens, raw.completion_tokens, norm.completion_tokens, raw.output_tokens, norm.output_tokens);
+    if (grossInput === undefined && rawOutput === undefined)
+        return undefined;
+    const inclusiveInput = 'prompt_tokens' in raw
+        || 'prompt_tokens' in norm
+        || 'promptTokens' in raw
+        || 'promptTokens' in norm
+        || 'prompt_tokens_details' in raw
+        || 'prompt_cache_hit_tokens' in raw
+        || 'prompt_cache_miss_tokens' in raw
+        || 'inputTokensDetails' in raw
+        || 'inputTokensDetails' in norm;
+    const inputTokens = Math.max(0, Math.round((grossInput ?? 0) - (inclusiveInput ? cacheRead + cacheWrite : 0)));
+    const outputTokens = Math.max(0, Math.round(rawOutput ?? 0));
+    if (inputTokens === 0 && outputTokens === 0 && cacheRead === 0 && cacheWrite === 0) {
+        return undefined;
+    }
+    const rawReasoning = Math.round(firstPositive(sumTokenDetails(normCompletionDetails, ['reasoning_tokens', 'reasoningTokens', 'thought_tokens', 'thoughtTokens']), sumTokenDetails(norm.outputTokensDetails, ['reasoning_tokens', 'reasoningTokens', 'thought_tokens', 'thoughtTokens']), sumTokenDetails(raw.outputTokensDetails, ['reasoning_tokens', 'reasoningTokens', 'thought_tokens', 'thoughtTokens']), completionDetails?.reasoning_tokens, completionDetails?.reasoningTokens, completionDetails?.thought_tokens, raw.completion_thinking_tokens, raw.reasoning_tokens, raw.reasoningTokens, raw.thoughtTokens));
+    const reasoningTokens = rawReasoning > 0 ? Math.min(outputTokens, rawReasoning) : 0;
+    const messageId = nonEmptyString(meta?.messageId);
+    const responseModelId = nonEmptyString(meta?.responseModelId);
+    const totalCredits = finiteNonNegative(meta?.totalCredits) ?? finiteNonNegative(raw.total_credits) ?? finiteNonNegative(norm.total_credits);
+    const contextUsageRatio = finiteUnitRatio(raw.context_usage_ratio)
+        ?? finiteUnitRatio(raw.contextUsageRatio)
+        ?? finiteUnitRatio(norm.context_usage_ratio)
+        ?? finiteUnitRatio(norm.contextUsageRatio);
+    return {
+        ...messageId !== undefined ? { messageId } : {},
+        ...responseModelId !== undefined ? { responseModelId } : {},
+        inputTokens,
+        outputTokens,
+        cacheReadTokens: cacheRead,
+        cacheWriteTokens: cacheWrite,
+        reasoningTokens,
+        ...totalCredits !== undefined ? { totalCredits } : {},
+        ...contextUsageRatio !== undefined ? { contextUsageRatio } : {},
+    };
+}
+/**
+ * Extract per-step usage from a Qoder `session/prompt` result.
+ *
+ * Reads `result.usage` (`inputTokens`/`outputTokens`/`cachedReadTokens`/`cachedWriteTokens`)
+ * alongside `result._meta.quota` (`token_count`, `model_usage`, `total_credits`)
+ * into DSH's mutually exclusive token buckets and attaches `totalCredits` when
+ * finite and non-negative.
+ * @param result - the `session/prompt` result.
+ * @returns normalized sample, or undefined when no usage is present.
+ */
+export function extractUsageFromPromptResult(result) {
+    const usage = isRecord(result.usage) ? result.usage : undefined;
+    const metaRecord = isRecord(result._meta) ? result._meta : undefined;
+    const quota = metaRecord !== undefined && isRecord(metaRecord.quota) ? metaRecord.quota : undefined;
+    // `token_count` may be an object `{input_tokens,...}` or a scalar total token count.
+    const tokenCount = quota !== undefined && isRecord(quota.token_count) ? quota.token_count : undefined;
+    // `model_usage` arrives either as `[{model, token_count}]` or as a record
+    // `{[modelId]: {input_tokens, cache_read_tokens, ...}}` depending on the build.
+    const modelEntries = [];
+    const rawModelUsage = quota?.model_usage;
+    if (Array.isArray(rawModelUsage)) {
+        for (const entry of rawModelUsage) {
+            if (!isRecord(entry))
+                continue;
+            const tc = isRecord(entry.token_count) ? entry.token_count : entry;
+            modelEntries.push({ ...typeof entry.model === 'string' ? { model: entry.model } : {}, tc });
+        }
+    }
+    else if (isRecord(rawModelUsage)) {
+        for (const [model, entry] of Object.entries(rawModelUsage)) {
+            if (!isRecord(entry))
+                continue;
+            const tc = isRecord(entry.token_count) ? entry.token_count : entry;
+            modelEntries.push({ model, tc });
+        }
+    }
+    let modelSumInput = 0;
+    let modelSumOutput = 0;
+    let modelSumRead = 0;
+    let modelSumWrite = 0;
+    let modelUsageHasTokens = false;
+    let responseModelId;
+    for (const { model: rawModel, tc } of modelEntries) {
+        const model = nonEmptyString(rawModel);
+        if (model !== undefined)
+            responseModelId = model;
+        const input = finiteNonNegative(tc.input_tokens) ?? finiteNonNegative(tc.inputTokens) ?? 0;
+        const output = finiteNonNegative(tc.output_tokens) ?? finiteNonNegative(tc.outputTokens) ?? 0;
+        const read = finiteNonNegative(tc.cache_read_input_tokens) ?? finiteNonNegative(tc.cache_read_tokens) ?? 0;
+        const write = finiteNonNegative(tc.cache_creation_input_tokens) ?? finiteNonNegative(tc.cache_write_tokens) ?? 0;
+        if (input > 0 || output > 0 || read > 0 || write > 0)
+            modelUsageHasTokens = true;
+        modelSumInput += input;
+        modelSumOutput += output;
+        modelSumRead += read;
+        modelSumWrite += write;
+    }
+    const rawUsage = {
+        inputTokens: firstNonNegative(usage?.inputTokens, tokenCount?.input_tokens, usage?.input_tokens, tokenCount?.inputTokens, modelUsageHasTokens ? modelSumInput : undefined),
+        outputTokens: firstNonNegative(usage?.outputTokens, tokenCount?.output_tokens, usage?.output_tokens, tokenCount?.outputTokens, modelUsageHasTokens ? modelSumOutput : undefined),
+        cachedReadTokens: firstNonNegative(usage?.cachedReadTokens, usage?.cacheReadTokens, tokenCount?.cache_read_input_tokens, tokenCount?.cache_read_tokens, usage?.cache_read_input_tokens, modelUsageHasTokens ? modelSumRead : undefined) ?? 0,
+        cachedWriteTokens: firstNonNegative(usage?.cachedWriteTokens, usage?.cacheWriteTokens, tokenCount?.cache_creation_input_tokens, tokenCount?.cache_write_tokens, usage?.cache_creation_input_tokens, modelUsageHasTokens ? modelSumWrite : undefined) ?? 0,
+        context_usage_ratio: finiteUnitRatio(usage?.context_usage_ratio)
+            ?? finiteUnitRatio(usage?.contextUsageRatio)
+            ?? finiteUnitRatio(quota?.context_usage_ratio)
+            ?? finiteUnitRatio(quota?.contextUsageRatio)
+            ?? finiteUnitRatio(metaRecord?.context_usage_ratio)
+            ?? finiteUnitRatio(metaRecord?.contextUsageRatio),
+    };
+    // Strip undefined numeric keys so `extractUsageSample` treats them as absent.
+    for (const key of Object.keys(rawUsage)) {
+        if (rawUsage[key] === undefined)
+            delete rawUsage[key];
+    }
+    const totalCredits = finiteNonNegative(quota?.total_credits)
+        ?? finiteNonNegative(quota?.totalCredits)
+        ?? finiteNonNegative(metaRecord?.total_credits);
+    const messageId = nonEmptyString(metaRecord?.messageId);
+    return extractUsageSample(rawUsage, undefined, {
+        messageId,
+        responseModelId: nonEmptyString(metaRecord?.responseModelId) ?? responseModelId,
+        totalCredits,
+    });
+}
+/**
+ * Convert an aggregated {@link StepUsageBatch} into DSH's {@link TokenUsage}.
+ * When `calls > 1`, buckets are scaled per call so DSH's context meter and
+ * decode-speed statistics reflect a single model call's window.
+ * @param batch - aggregated step usage batch.
+ * @returns DSH `TokenUsage` payload.
+ */
+export function toTokenUsage(batch) {
+    const scale = Math.max(1, batch.calls);
+    const { sample } = batch;
+    const inputTokens = Math.max(0, Math.round(sample.inputTokens / scale));
+    const cacheReadTokens = Math.max(0, Math.round(sample.cacheReadTokens / scale));
+    const cacheWriteTokens = Math.max(0, Math.round(sample.cacheWriteTokens / scale));
+    const outputTokens = Math.max(0, Math.round(sample.outputTokens / scale));
+    const reasoningTokens = sample.reasoningTokens > 0
+        ? Math.min(outputTokens, Math.round(sample.reasoningTokens / scale))
+        : 0;
+    return {
+        inputTokens,
+        outputTokens,
+        ...cacheReadTokens > 0 ? { cacheReadTokens } : {},
+        ...cacheWriteTokens > 0 ? { cacheWriteTokens } : {},
+        ...reasoningTokens > 0 ? { reasoningTokens } : {},
+        totalTokens: inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens,
+    };
+}
+/** Total prompt context pressure (`uncachedInput + cacheRead + cacheWrite`) of one `TokenUsage`. */
+export function promptContextTokens(usage) {
+    return usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+}
+function parseTranscriptLine(line) {
+    let parsed;
+    try {
+        parsed = JSON.parse(line);
+    }
+    catch {
+        return undefined;
+    }
+    if (!isRecord(parsed) || parsed.isApiErrorMessage === true)
+        return undefined;
+    const providerData = isRecord(parsed.providerData) ? parsed.providerData : undefined;
+    if (providerData?.agent === 'compact')
+        return undefined;
+    const message = isRecord(parsed.message) ? parsed.message : undefined;
+    const type = nonEmptyString(parsed.type);
+    const role = nonEmptyString(message?.role);
+    if (type !== undefined && type !== 'assistant' && role !== 'assistant' && providerData === undefined)
+        return undefined;
+    if (type === undefined && role !== 'assistant' && providerData === undefined)
+        return undefined;
+    const messageUsage = message !== undefined && isRecord(message.usage) ? message.usage : undefined;
+    const topUsage = isRecord(parsed.usage) ? parsed.usage : undefined;
+    const rawUsage = providerData?.rawUsage ?? messageUsage ?? topUsage;
+    const normUsage = providerData?.usage ?? messageUsage ?? topUsage;
+    if (rawUsage === undefined && normUsage === undefined)
+        return undefined;
+    // Multiple content-block transcript lines of one model response share message.id;
+    // deduplicating by messageId prevents counting the same generation more than once.
+    const messageId = nonEmptyString(message?.id)
+        ?? nonEmptyString(providerData?.messageId)
+        ?? nonEmptyString(parsed.messageId)
+        ?? nonEmptyString(parsed.uuid);
+    const responseModelId = nonEmptyString(message?.model) ?? nonEmptyString(providerData?.model) ?? nonEmptyString(parsed.model);
+    const totalCredits = finiteNonNegative(parsed.total_credits) ?? finiteNonNegative(messageUsage?.total_credits);
+    const stepCredits = finiteNonNegative(messageUsage?.credits) ?? finiteNonNegative(topUsage?.credits);
+    const contextUsageRatio = finiteUnitRatio(messageUsage?.context_usage_ratio)
+        ?? finiteUnitRatio(messageUsage?.contextUsageRatio)
+        ?? finiteUnitRatio(topUsage?.context_usage_ratio)
+        ?? finiteUnitRatio(topUsage?.contextUsageRatio);
+    const sample = extractUsageSample(rawUsage, normUsage, { messageId, responseModelId, totalCredits });
+    if (sample === undefined && totalCredits === undefined && stepCredits === undefined && contextUsageRatio === undefined) {
+        return undefined;
+    }
+    return {
+        ...sample !== undefined ? { sample } : {},
+        ...messageId !== undefined ? { messageId } : {},
+        ...responseModelId !== undefined ? { responseModelId } : {},
+        ...totalCredits !== undefined ? { totalCredits } : {},
+        ...stepCredits !== undefined ? { stepCredits } : {},
+        ...contextUsageRatio !== undefined ? { contextUsageRatio } : {},
+    };
+}
+/**
+ * Per-session usage tracker combining incremental reads of
+ * `<acpSessionId>.jsonl` with wire `usage_update._meta` samples and
+ * `session/prompt` result summaries, deduplicated by `messageId` and tracking
+ * the most recently observed cumulative session credits (`latestCredits()`)
+ * and context occupancy ratio (`latestContextUsageRatio()`).
+ */
+export class TranscriptUsageTracker {
+    transcriptPath;
+    byteOffset = 0;
+    seenMessageIds = new Set();
+    seenCreditIds = new Set();
+    wireQueue = [];
+    promptQueue = [];
+    lastCredits;
+    accumulatedStepCredits = 0;
+    hasStepCredits = false;
+    lastContextUsageRatio;
+    lastResponseModelId;
+    /** @param transcriptPath - path to `<acpSessionId>.jsonl` (optional when only prompt results are used). */
+    constructor(transcriptPath = '') {
+        this.transcriptPath = transcriptPath;
+    }
+    /** Whether the session JSONL file currently exists on disk. */
+    hasTranscriptFile() {
+        return this.transcriptPath.length > 0 && existsSync(this.transcriptPath);
+    }
+    /** Most recently observed session cumulative credits (`total_credits`), if any. */
+    latestCredits() {
+        return this.lastCredits ?? (this.hasStepCredits ? this.accumulatedStepCredits : undefined);
+    }
+    /** Most recently observed context occupancy ratio in (0, 1] (`context_usage_ratio`). */
+    latestContextUsageRatio() {
+        return this.lastContextUsageRatio;
+    }
+    /** Most recently observed backend response model id, if any. */
+    latestResponseModelId() {
+        return this.lastResponseModelId;
+    }
+    /**
+     * Record a wire `usage_update._meta` object when it carries per-call `usage`
+     * or `quota` telemetry.
+     * @param meta - `update._meta` from a `usage_update` notification.
+     */
+    pushWireMeta(meta) {
+        if (!isRecord(meta))
+            return;
+        const quota = isRecord(meta.quota) ? meta.quota : undefined;
+        const quotaCredits = quota !== undefined
+            ? (finiteNonNegative(quota.total_credits) ?? finiteNonNegative(quota.totalCredits))
+            : undefined;
+        if (quotaCredits !== undefined)
+            this.lastCredits = quotaCredits;
+        if (isRecord(meta.usage)) {
+            const messageId = nonEmptyString(meta['qoder/messageId'])
+                ?? nonEmptyString(meta['qodercn/messageId'])
+                ?? nonEmptyString(meta.messageId);
+            const responseModelId = nonEmptyString(meta['qoder/responseModelId'])
+                ?? nonEmptyString(meta['qodercn/responseModelId'])
+                ?? nonEmptyString(meta.responseModelId);
+            const sample = extractUsageSample(meta.usage, undefined, { messageId, responseModelId, totalCredits: quotaCredits });
+            if (sample !== undefined)
+                this.wireQueue.push(sample);
+            return;
+        }
+        if (quota !== undefined) {
+            const sample = extractUsageFromPromptResult({ stopReason: 'end_turn', _meta: meta });
+            if (sample !== undefined)
+                this.wireQueue.push(sample);
+        }
+    }
+    /**
+     * Record a `session/prompt` result summary (`usage` and `_meta.quota`).
+     * Prompt results summarize the whole ACP turn; {@link consumeStepBatch}
+     * prefers fresh per-call transcript/wire samples when available and falls
+     * back to these summaries so the same tokens are never counted twice.
+     * @param result - the `session/prompt` result.
+     */
+    pushPromptResult(result) {
+        const sample = extractUsageFromPromptResult(result);
+        if (sample !== undefined) {
+            if (sample.totalCredits !== undefined)
+                this.lastCredits = sample.totalCredits;
+            if (sample.contextUsageRatio !== undefined)
+                this.lastContextUsageRatio = sample.contextUsageRatio;
+            this.promptQueue.push(sample);
+        }
+        else {
+            const usageRecord = isRecord(result.usage) ? result.usage : undefined;
+            const metaRecord = isRecord(result._meta) ? result._meta : undefined;
+            const quota = metaRecord !== undefined && isRecord(metaRecord.quota) ? metaRecord.quota : undefined;
+            const credits = quota !== undefined ? finiteNonNegative(quota.total_credits) : undefined;
+            if (credits !== undefined)
+                this.lastCredits = credits;
+            const ratio = finiteUnitRatio(usageRecord?.context_usage_ratio)
+                ?? finiteUnitRatio(usageRecord?.contextUsageRatio)
+                ?? finiteUnitRatio(quota?.context_usage_ratio)
+                ?? finiteUnitRatio(quota?.contextUsageRatio)
+                ?? finiteUnitRatio(metaRecord?.context_usage_ratio)
+                ?? finiteUnitRatio(metaRecord?.contextUsageRatio);
+            if (ratio !== undefined)
+                this.lastContextUsageRatio = ratio;
+        }
+    }
+    /**
+     * Consume all new model-step usage samples committed since the previous step.
+     * @returns aggregated step batch, or undefined when no new samples exist.
+     */
+    consumeStepBatch() {
+        const transcriptSamples = [];
+        this.readNewTranscriptSamples(transcriptSamples);
+        const wireSamples = [];
+        if (this.wireQueue.length > 0) {
+            const pending = this.wireQueue.splice(0);
+            for (const sample of pending) {
+                if (sample.messageId !== undefined && this.seenMessageIds.has(sample.messageId))
+                    continue;
+                if (sample.messageId !== undefined)
+                    this.seenMessageIds.add(sample.messageId);
+                wireSamples.push(sample);
+            }
+        }
+        let collected;
+        if (transcriptSamples.length > 0 || wireSamples.length > 0) {
+            // Per-call samples already account for the model calls of this step; drop
+            // whole-turn prompt summaries queued so far so they are not double-counted.
+            this.promptQueue = [];
+            collected = [...transcriptSamples, ...wireSamples];
+        }
+        else {
+            collected = this.promptQueue.splice(0);
+        }
+        if (collected.length === 0)
+            return undefined;
+        let inputTokens = 0;
+        let outputTokens = 0;
+        let cacheReadTokens = 0;
+        let cacheWriteTokens = 0;
+        let reasoningTokens = 0;
+        let messageId;
+        let responseModelId;
+        let totalCredits = this.lastCredits;
+        for (const sample of collected) {
+            inputTokens += sample.inputTokens;
+            outputTokens += sample.outputTokens;
+            cacheReadTokens += sample.cacheReadTokens;
+            cacheWriteTokens += sample.cacheWriteTokens;
+            reasoningTokens += sample.reasoningTokens;
+            if (sample.messageId !== undefined)
+                messageId = sample.messageId;
+            if (sample.responseModelId !== undefined)
+                responseModelId = sample.responseModelId;
+            if (sample.totalCredits !== undefined)
+                totalCredits = sample.totalCredits;
+        }
+        if (totalCredits !== undefined)
+            this.lastCredits = totalCredits;
+        return {
+            calls: collected.length,
+            sample: {
+                ...messageId !== undefined ? { messageId } : {},
+                ...responseModelId !== undefined ? { responseModelId } : {},
+                inputTokens,
+                outputTokens,
+                cacheReadTokens,
+                cacheWriteTokens,
+                reasoningTokens,
+                ...totalCredits !== undefined ? { totalCredits } : {},
+            },
+        };
+    }
+    readNewTranscriptSamples(target) {
+        if (!this.hasTranscriptFile())
+            return;
+        let fd;
+        try {
+            fd = openSync(this.transcriptPath, 'r');
+            const { size } = fstatSync(fd);
+            if (size < this.byteOffset)
+                this.byteOffset = 0;
+            if (size === this.byteOffset)
+                return;
+            const length = size - this.byteOffset;
+            const buffer = Buffer.allocUnsafe(length);
+            const bytesRead = readSync(fd, buffer, 0, length, this.byteOffset);
+            if (bytesRead <= 0)
+                return;
+            const slice = buffer.subarray(0, bytesRead);
+            const lastNewline = slice.lastIndexOf(0x0a);
+            if (lastNewline < 0)
+                return;
+            const completeBytes = lastNewline + 1;
+            this.byteOffset += completeBytes;
+            const text = slice.subarray(0, completeBytes).toString('utf8');
+            let lineIndex = 0;
+            for (const rawLine of text.split('\n')) {
+                lineIndex += 1;
+                const line = rawLine.trim();
+                if (line.length === 0)
+                    continue;
+                const telemetry = parseTranscriptLine(line);
+                if (telemetry === undefined)
+                    continue;
+                const duplicate = telemetry.messageId !== undefined && this.seenMessageIds.has(telemetry.messageId);
+                if (telemetry.responseModelId !== undefined)
+                    this.lastResponseModelId = telemetry.responseModelId;
+                if (telemetry.contextUsageRatio !== undefined)
+                    this.lastContextUsageRatio = telemetry.contextUsageRatio;
+                if (!duplicate && telemetry.totalCredits !== undefined)
+                    this.lastCredits = telemetry.totalCredits;
+                if (telemetry.stepCredits !== undefined) {
+                    const creditKey = telemetry.messageId ?? `offset:${this.byteOffset}:${lineIndex}:${telemetry.stepCredits}`;
+                    if (!this.seenCreditIds.has(creditKey)) {
+                        this.seenCreditIds.add(creditKey);
+                        this.accumulatedStepCredits += telemetry.stepCredits;
+                        this.hasStepCredits = true;
+                    }
+                }
+                const sample = telemetry.sample;
+                if (sample === undefined)
+                    continue;
+                if (sample.messageId !== undefined) {
+                    if (this.seenMessageIds.has(sample.messageId))
+                        continue;
+                    this.seenMessageIds.add(sample.messageId);
+                }
+                if (sample.totalCredits !== undefined)
+                    this.lastCredits = sample.totalCredits;
+                target.push(sample);
+            }
+        }
+        catch {
+            // Best-effort local telemetry read; prompt-result/wire fallback still works.
+        }
+        finally {
+            if (fd !== undefined) {
+                try {
+                    closeSync(fd);
+                }
+                catch { /* ignore */ }
+            }
+        }
+    }
+}

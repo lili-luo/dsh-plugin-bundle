@@ -1,0 +1,11 @@
+# Required host services: llm and subprocess (named inject export in lib/index.js).
+# Mounts Qoder International (`qoder-intl`, driving `qoder --acp`) with its
+# own CLI login (`~/.qoder`) and isolated per-account config directories.
+- insert:
+    - id: llm-qoder-intl-acp
+      name: dsh-llm-qoder-acp
+      config:
+        site: intl
+        provider: qoder-intl
+        displayName: Qoder Intl
+        useSystemAccount: true
