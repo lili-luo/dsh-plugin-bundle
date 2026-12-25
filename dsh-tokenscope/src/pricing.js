@@ -1,8 +1,9 @@
 import { family, validLabel } from './models.js'
 
-// USD per million text tokens. Snapshot: models.dev, 2026-12-17. DeepSeek's
-// off-peak base and schedule are cross-checked against its USD pricing page.
-export const snapshotDate = '2026-12-17'
+// USD per million text tokens. Snapshot: models.dev and official vendor cards,
+// 2026-12-25. DeepSeek's off-peak base and schedule are cross-checked against
+// its USD pricing page.
+export const snapshotDate = '2026-12-25'
 const base = (input, output, read = null, write = null, peak = 1, tiers = []) =>
   ({ input, output, read, write, peak, tiers })
 const tier = (min, input, output, read, write = null) => ({ min, input, output, read, write })
@@ -17,10 +18,20 @@ export const bundled = new Map(Object.entries({
   'grok-4.7': base(2, 6, .5, null, 1, [tier(200000, 4, 12, 1)]),
   'glm-5.3': base(1.4, 4.4, .26, 0), 'glm-5.4': base(1.4, 4.4, .26, 0),
   'glm-5.3-flash': base(.15, .5, .03, 0), 'glm-5.3-flashx': base(.37, 1.25, .075, 0),
-  'minimax-m4': base(.8, 3.1, .05), 'claude-opus-5-5': base(4, 20, .2, 5),
-  'claude-fable-5-2': base(8, 40, .2, 10), 'gemini-4-argon': base(4, 20, .2),
-  'gemini-4-neon': base(3, 15, .15), 'gemini-4-hydrogen': base(1.5, 7.5, .075),
-  'gemini-4-carbon': base(4, 20, .2), 'gemini-3.8-flash': base(.75, 3.75, .075),
+  'minimax-m4': base(.8, 3.1, .05), 'minimax-m4-highspeed': base(1.6, 6.2, .1),
+  'minimax-m3.1-flash': base(.15, .6, .015),
+  'kimi-k3.2-flash': base(.3, 1.2, .006, .3), 'kimi-k3.1-pro': base(2, 10, .2, 2),
+  'kimi-k3.1-pro-highspeed': base(4, 20, .2, 4), 'kimi-k3': base(3, 15, .3, 3),
+  'hy4': base(.834, 2.501, .042), 'hy4-flash': base(.07, .281, .003), 'hy4.1-flash': base(.07, .281, .003),
+  'muse-spark-1.3': base(1.25, 4.25, .15), 'muse-spark-1.3-contributor': base(.1, .2, .002),
+  'qwen4-max': base(1.413, 4.24, .071), 'qwen4-35b-a3b': base(.06, .36, .003),
+  'claude-opus-5-6': base(4, 20, .2, 5), 'claude-sonnet-5-6': base(2, 10, .1, 2.5),
+  'claude-opus-5-5': base(4, 20, .2, 5), 'claude-fable-5-2': base(8, 40, .2, 10),
+  'gemini-4-argon': base(4, 20, .2), 'gemini-4-neon': base(3, 15, .15),
+  'gemini-4-hydrogen': base(1.5, 7.5, .075), 'gemini-helium': base(1.5, 7.5, .075),
+  'gemini-4-carbon': base(4, 20, .2), 'gemini-3.8-flash': base(1.5, 7.5, .15),
+  'composer-2.5': base(3, 15, .5), 'swe-2': base(0, 0, 0, 0), 'swe-2-1': base(0, 0, 0, 0),
+  'glyph-cluster': base(0, 0, 0, 0),
 }))
 
 // Published holiday spans (Beijing calendar). A weekend remains off-peak
@@ -45,7 +56,7 @@ export function timeBand(time) {
 export function priceKey(model, imported = false) {
   const name = family(model, imported).toLowerCase()
   if (name === 'deepseek v4.1 flash' || /^(?:deepseek\/)?deepseek-(?:flash|v4-flash(?:-vision-exp)?|v4\.1-flash(?:-1214)?)$/.test(name)) return 'deepseek-flash'
-  if (/^(?:deepseek\/)?deepseek-v4-pro(?:-0813)?$/.test(name)) return 'deepseek-v4-pro'
+  if (/^(?:(?:deepseek\/|person-))?deepseek-v4-pro(?:-(?:ga-)?(?:26)?0813)?$/.test(name)) return 'deepseek-v4-pro'
   return name
 }
 

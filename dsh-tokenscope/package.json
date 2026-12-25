@@ -1,6 +1,6 @@
 {
   "name": "dsh-tokenscope",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Local DeepSeek Harness usage analytics with a calendar, model grouping and provider-specific USD estimates.",
   "author": "lili-luo",
   "license": "MIT",
@@ -21,7 +21,7 @@
     "./package.json": "./package.json"
   },
   "files": ["src/*.js", "tools/*.mjs", "tools/README.md", "locale/*.json", "cordis.patch.yml", "icon.svg", "README.md", "LICENSE", "THIRD_PARTY.md"],
-  "engines": { "node": ">=24.22.3", "dsh": "^0.2.3-alpha.4" },
+  "engines": { "node": ">=24.22.3", "dsh": ">=0.2.3-alpha.4 <0.5.0-0" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

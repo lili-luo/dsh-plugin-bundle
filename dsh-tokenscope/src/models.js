@@ -6,17 +6,22 @@ export function family(id, imported = false) {
   if ((imported && base === 'flash') || /^(?:person-)?deepseek-?v?4[.-]?1-?flash(?:-(?:26)?1017)?$/.test(leaf)) {
     return 'DeepSeek V4.1 Flash'
   }
-  const glm = /^(?:(?:zai|zhipu|zhipuai)-)?glm-?(\d+)[.-](\d+)(-(?:flashx?|air|plus|turbo|pro))?$/.exec(leaf)
+  const glm = /^(?:(?:zai|zhipu|zhipuai|person)-)?glm-?(\d+)[.-](\d+)(-(?:flashx?|air|plus|turbo|pro))?(?:-(?:26)?\d{4})?$/.exec(leaf)
   if (glm) return `glm-${glm[1]}.${glm[2]}${glm[3] ?? ''}`
   const versioned = /^(?:openai-|xai-)?(gpt|grok)-(\d+)[.-](\d+)(-(?:astra|sol|luna|mini|nano|fast|pro))?$/.exec(leaf)
   if (versioned) return `${versioned[1]}-${versioned[2]}.${versioned[3]}${versioned[4] ?? ''}`
   const claude = /^(?:anthropic-)?claude-(opus|sonnet|haiku|fable)-(\d+)[.-](\d+)$/.exec(leaf)
   if (claude) return `claude-${claude[1]}-${claude[2]}-${claude[3]}`
-  if (/^minimax-m\d+(?:\.\d+)?$/.test(leaf)) return leaf
-  if (/^minimax\/m\d+(?:\.\d+)?$/i.test(base)) return `minimax-${leaf}`
+  const kimi = /^(?:(?:moonshotai|moonshot|person)-)?kimi-k(\d+)(?:(?:\.(\d+)|-(\d+)(?=-(?:flash|pro|code))))?(-(flash|pro(?:-highspeed)?|code(?:-highspeed)?))?(?:-(?:26)?\d{4})?$/.exec(leaf)
+  if (kimi) return `kimi-k${kimi[1]}${kimi[2] ?? kimi[3] ? `.${kimi[2] ?? kimi[3]}` : ''}${kimi[4] ?? ''}`
+  const minimax = /^(?:person-)?minimax-m(\d+(?:\.\d+)?)(-(?:flash|highspeed))?$/.exec(leaf)
+  if (minimax) return `minimax-m${minimax[1]}${minimax[2] ?? ''}`
+  if (/^minimax\/m\d+(?:\.\d+)?(?:-(?:flash|highspeed))?$/i.test(base)) return `minimax-${leaf}`
   if (/^(?:google-)?gemini-\d+(?:\.\d+)?-(?:flash|pro|flash-lite|argon|carbon|neon|hydrogen)$/.test(leaf)) {
     return leaf.replace(/^google-/, '')
   }
+  const hy = /^(?:tencent-)?hy(\d+(?:\.\d+)?)(?:-?(flash|std))?$/.exec(leaf)
+  if (hy) return `hy${hy[1]}${hy[2] === 'flash' ? '-flash' : ''}`
   return base
 }
 

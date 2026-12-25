@@ -66,11 +66,23 @@ test('context thresholds use individual prompt size; imported days are bounded r
 
 test('aliases only affect display, while custom USD rates override individual price keys', () => {
   assert.equal(priceKey('person-deepseek-v4-1-flash-261017'), 'deepseek-flash')
+  assert.equal(priceKey('person-deepseek-v4-pro-ga-260813'), 'deepseek-v4-pro')
   assert.equal(priceKey('deepseek-v4.1-flash-1214'), 'deepseek-flash')
   assert.equal(priceKey('deepseek-v4-flash-vision-exp'), 'deepseek-flash')
   assert.equal(priceKey('flash', true), 'deepseek-flash')
   assert.equal(priceKey('flash'), 'flash')
   assert.equal(priceKey('zai-glm-5-3-flashx'), 'glm-5.3-flashx')
+  assert.equal(priceKey('person-kimi-k3-2-flash'), 'kimi-k3.2-flash')
+  assert.equal(priceKey('tencent/hy4'), 'hy4')
+  assert.equal(priceKey('hy4std'), 'hy4')
+  assert.equal(bundled.get('kimi-k3.2-flash')?.input, .3)
+  assert.equal(bundled.get('hy4')?.input, .834)
+  assert.equal(bundled.get('hy4-flash')?.output, .281)
+  assert.equal(bundled.get('muse-spark-1.3-contributor')?.output, .2)
+  assert.equal(bundled.get('composer-2.5')?.output, 15)
+  assert.equal(bundled.get('swe-2')?.output, 0)
+  assert.equal(bundled.get('swe-2-1')?.output, 0)
+  assert.equal(bundled.get('glyph-cluster')?.output, 0)
   const custom = [['local', 1, 2, 0, null, 3]]
   const query = parseRange(new URLSearchParams('tariff=peak'), undefined, encodeURIComponent(JSON.stringify(custom)))
   const resolved = priceResolver(new Map(), query.rates)(row(0, { model: 'local' }))
@@ -253,11 +265,22 @@ test('normalize only supported text pricing, preserve cache zeros, and respect s
   data.openai.models.a0.cost.text.input.cache.read = 0
   data.openai.models.a1.cost.text.output.price = -4
   data.openai.models.a2.cost.text.output.unit = 'image'
+  data['tencent-tokenhub'] = {
+    models: {
+      hy4: { id: 'hy4', cost: { text: { input: { price: .834, cache: { read: .042 } }, output: { price: 2.501 } } } },
+      'hy4-flash': { id: 'hy4-flash', cost: { text: { input: { price: .07, cache: { read: .003 } }, output: { price: .281 } } } },
+      'kimi-k2.8-preview': { id: 'kimi-k2.8-preview', cost: { text: { input: { price: 1 }, output: { price: 4 } } } },
+    },
+  }
   const catalog = normalizeCatalog(data)
   assert.equal(catalog.get('deepseek-flash').peak, 2)
   assert.equal(catalog.get('a0').read, 0)
   assert.equal(catalog.has('a1'), false)
   assert.equal(catalog.has('a2'), false)
+  assert.equal(catalog.get('hy4')?.vendor, 'tencent-tokenhub')
+  assert.equal(catalog.get('hy4')?.input, .834)
+  assert.equal(catalog.get('hy4-flash')?.output, .281)
+  assert.equal(catalog.has('kimi-k2.8-preview'), false)
   const r = catalog.get('sample')
   assert.equal(r.write, .2)
   assert.deepEqual(r.tiers.map(t => [t.min, t.input, t.output]), [[101, .3, 1.2]])

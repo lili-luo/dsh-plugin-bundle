@@ -5,7 +5,7 @@ import { validLabel } from './models.js'
 export const catalogUrl = 'https://models.dev/experimental/v2.0/api.json'
 export const refreshInterval = 6 * 60 * 60 * 1000
 const vendors = ['deepseek', 'openai', 'anthropic', 'google', 'xai', 'zai', 'minimax', 'mistral',
-  'moonshotai', 'alibaba', 'cohere', 'perplexity', 'stepfun', 'xiaomi', 'meta', 'nvidia']
+  'moonshotai', 'alibaba', 'cohere', 'perplexity', 'stepfun', 'xiaomi', 'meta', 'tencent-tokenhub', 'nvidia']
 
 // Accept only the schedule the local calendar knows how to evaluate. Reject
 // changes in the conditions rather than silently using an outdated schedule.
@@ -71,6 +71,7 @@ export function normalizeCatalog(data) {
       const id = priceKey(name)
       if (vendor === 'deepseek' && id !== name) continue
       if (id.startsWith('deepseek-') && vendor !== 'deepseek') continue
+      if (vendor === 'tencent-tokenhub' && !/^hy(?:\d|-)/.test(id)) continue
       if (cards.has(id)) continue
       const card = modelCard(vendor, model.cost)
       if (card) cards.set(id, card)

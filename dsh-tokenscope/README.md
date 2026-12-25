@@ -4,6 +4,13 @@
 
 TokenScope is a local usage explorer for DeepSeek Harness Web. Open **TokenScope** in the sidebar to explore usage, USD estimates, a monthly heatmap and daily breakdowns by model and provider. **Prices** offers optional public catalog updates, model defaults and provider-specific overrides. Estimated costs are not account charges. JSON and CSV exports include the priced coverage and range.
 
+## 1.2.2 更新
+
+- 扩充 2026-12-25 离线内置官方价目表：新增 Kimi K3.2 Flash / K3.1 Pro / K3、腾讯混元 Hy4 / Hy4 Flash / Hy4.1 Flash、Meta Muse Spark 1.3（含 Contributor 档）、Qwen4 Max / 35B-A3B、Gemini Helium、MiniMax M3.1 Flash / M4 Highspeed、Claude 5.6、Cursor Composer 2.5、Devin SWE-2 / SWE-2.1 与 `glyph-cluster`。
+- 在公开目录同步中纳入腾讯云 TokenHub（`tencent-tokenhub`）的一方混元模型（`hy*`），过滤渠道转售项，避免覆盖原厂标准价。
+- 自动归并新增 Kimi（含 `person-kimi-*`）、腾讯混元 `hy4` / `hy4-flash` / `hy4.1-flash` 与 `person-` 前缀日期后缀的规范匹配，继续保留预览/免费档位差异。
+- `engines.dsh` 兼容区间放宽至 `>=0.2.3-alpha.4 <0.5.0-0`。
+
 ## 1.2.0 更新
 
 - 在用量日历里点选一天，展开模型即可对比各供应商的调用、Token 和预估费用。支持自然周、自然月及滚动日期范围。
@@ -18,7 +25,7 @@ TokenScope is a local usage explorer for DeepSeek Harness Web. Open **TokenScope
 dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.git#main&path:/dsh-tokenscope"
 ```
 
-适用 DSH Web，`engines.dsh` 为 `^0.2.3-alpha.4`，Node.js ≥ 24.22.3（需要内置 `node:sqlite`）。实测环境为 DSH 0.2.3-alpha.4、Node.js 26.13.1、macOS。使用本机 localhost 或 HTTPS 打开 DSH，浏览器需发送 `Sec-Fetch-Site`。插件运行时直接加载仓库内的 JavaScript，界面使用宿主 React。
+适用 DSH Web，`engines.dsh` 为 `>=0.2.3-alpha.4 <0.5.0-0`，Node.js ≥ 24.22.3（需要内置 `node:sqlite`）。实测环境为 DSH 0.4.x、Node.js 26.13.1、macOS。使用本机 localhost 或 HTTPS 打开 DSH，浏览器需发送 `Sec-Fetch-Site`。插件运行时直接加载仓库内的 JavaScript，界面使用宿主 React。
 
 首次启用后点击侧栏 **用量洞察**，索引未完成时显示进度和已处理部分的结果。
 
@@ -41,7 +48,7 @@ dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.
 
 在价目表中点模型，先选 **适用范围** 再填写。供应商专属价优先于模型手填默认价，随后回退到公开目录和内置快照。用 DSH 上报的供应商标识与计价模型匹配，不区分同一标识下的账号或站点。历史导入和未知来源只用默认规则。选中专属价后点「沿用模型默认价」再应用，即可撤销这一条；不会影响其他供应商。只给一个来源补价时，其他缺价来源仍计入未定价。JSON 中 `pricing.used[].providers` 标明生效来源和专属费率。
 
-- **价格来源**：手填价优先，其次为最近成功同步的 [Models.dev 公开目录](https://models.dev/experimental/v2.0/api.json)，最后为 2026-12-17 的内置快照。按厂商目录中的模型标识匹配，选用主要模型厂商的标准文本价格。缺价用量单列，不按免费计算。覆盖率为已定价 Token / 已记录 Token，缺失用量另计。价格随查询重算，更新目录会改变历史估值，但不修改原始用量账本。
+- **价格来源**：手填价优先，其次为最近成功同步的 [Models.dev 公开目录](https://models.dev/experimental/v2.0/api.json)，最后为 2026-12-25 的内置快照。按厂商目录中的模型标识匹配，选用主要模型厂商的标准文本价格。缺价用量单列，不按免费计算。覆盖率为已定价 Token / 已记录 Token，缺失用量另计。价格随查询重算，更新目录会改变历史估值，但不修改原始用量账本。
 - **更新**：首次安装默认离线。立即同步由 DSH 宿主下载固定的公开目录，不向上游提交使用记录、模型清单、密钥或自定义价格。勾选自动更新并应用后，仅在看板可见且距离上次成功同步已满 6 小时时检查；失败沿用前次缓存或内置价。上游是实验性 API，非实时账单。缓存只保存公开费率、时间与 ETag，位置为 `<当前 DSH 配置目录>/data/dsh-tokenscope/usage.sqlite.prices.json`。
 - **峰谷**：默认开启。[DeepSeek 官方美元价目表](https://api-docs.deepseek.com/quick_start/pricing/)在 2026-12-17 核对：北京时间周一至周五 09:00–12:00、14:00–18:00，含起点、不含终点；高峰为谷价的 2 倍。周末（含调休上班日）和中国节假日全天谷价。按国务院公布的 [2026](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)、[2027](https://www.gov.cn/zhengce/content/202611/content_7085101.htm) 放假区间处理。用宿主的结算事件时间判断，不受报表所在时区影响。无倍率的模型按固定价。关闭峰谷后全天按基础价估算；手填倍率 1 表示固定价，其他倍率沿用上述时段。
 - **精度**：支持目录中单次输入长度决定的文本价格档位，按实际输入总量判档。缺缓存单价的已知缓存用量、未分桶的输入按普通输入价估算；存在多个写入有效期时取 5 分钟、30 分钟、1 小时中首个可用价。手填价替代该模型全部档位，单价可设为 0，空白缓存价沿用输入价。手填价与开关保存在当前浏览器，仅向同源报表接口提交。

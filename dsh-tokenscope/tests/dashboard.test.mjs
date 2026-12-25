@@ -97,10 +97,27 @@ test('automatic matching recognizes route spelling, not lookalike tiers or unkno
     assert.equal(family(name), 'DeepSeek V4.1 Flash')
   }
   assert.equal(family('zai-glm-5-3'), 'glm-5.3')
+  assert.equal(family('person-glm-5-3-261111'), 'glm-5.3')
+  assert.equal(family('person-glm-5-3-flash-261111'), 'glm-5.3-flash')
+  assert.equal(family('person-glm-5-4'), 'glm-5.4')
   assert.equal(family('a/GLM_5_3_FLASH'), 'glm-5.3-flash')
   assert.equal(family('vendor/claude-opus-5.5'), 'claude-opus-5-5')
   assert.equal(family('xai/grok-4-7[context=500k]'), 'grok-4.7')
-  for (const id of ['route/custom', 'flash', 'glm-5.3-flashx', 'deepseek-v4.1-pro', 'deepseek-v4.10-flash', 'gpt-6.3-sol', 'gemini-4-carbon-build']) {
+  assert.equal(family('person-kimi-k3-2-flash'), 'kimi-k3.2-flash')
+  assert.equal(family('moonshotai/kimi-k3.2-flash'), 'kimi-k3.2-flash')
+  assert.equal(family('person-kimi-k3-1-pro-261111'), 'kimi-k3.1-pro')
+  assert.equal(family('person-kimi-k3-1-pro-highspeed-261111'), 'kimi-k3.1-pro-highspeed')
+  assert.equal(family('person-kimi-k3-261111'), 'kimi-k3')
+  assert.equal(family('person-minimax-m4'), 'minimax-m4')
+  assert.equal(family('person-minimax-m4-highspeed'), 'minimax-m4-highspeed')
+  assert.equal(family('MiniMax-M3.1-Flash'), 'minimax-m3.1-flash')
+  assert.equal(family('tencent/hy4'), 'hy4')
+  assert.equal(family('hy4std'), 'hy4')
+  assert.equal(family('tencent/hy4-flash'), 'hy4-flash')
+  assert.equal(family('hy4flash'), 'hy4-flash')
+  assert.equal(family('tencent/hy4.1-flash'), 'hy4.1-flash')
+  for (const id of ['route/custom', 'flash', 'glm-5.3-flashx', 'deepseek-v4.1-pro', 'deepseek-v4.10-flash',
+    'gpt-6.3-sol', 'gemini-4-carbon-build', 'kimi-k3-1', 'kimi-k2.8-preview', 'hy4free', 'hy4flash-free']) {
     assert.equal(family(id), id)
   }
 })
