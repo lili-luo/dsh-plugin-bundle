@@ -95,6 +95,19 @@
       },
       "versions": [
         {
+          "version": "0.4.13",
+          "publishTimestamp": 1798159312,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "946548c0996fa237c8ef36b655616dc1a885b84a",
+            "path": "dsh-llm-antigravity-acp"
+          }
+        },
+        {
           "version": "0.4.12",
           "publishTimestamp": 1798088557,
           "engines": {
