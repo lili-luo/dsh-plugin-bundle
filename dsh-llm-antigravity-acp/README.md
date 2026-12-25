@@ -2,6 +2,12 @@
 
 把本机已登录的 Google Antigravity CLI（`agy`）作为 DeepSeek Harness 的一级模型 provider 接入。模型出现在输入框右下角的模型选择器里，与 DeepSeek、GLM 等直连 provider 同级使用。DSH 和 CLI 分别管理自己的上下文压缩。
 
+**0.4.13**：
+- **新增多账号 7 天周配额预热（参考 `lbjlaq/Antigravity-Manager`）**：
+  - **直连 Cloud Code PA 极轻量 HTTP 预热**：针对 100% 满额且 7 天重置倒计时未启动（空 `resetTime`、已到重置点 ±60s 或 7 天满时间滑动窗口）的周配额组（`Gemini`、Pro 独立 `Argon`、`Claude / GPT`），复用各账号独立代理隔离与 OAuth 凭据向 `v1internal:streamGenerateContent?alt=sse`（失败回退 `generateContent`）发送极小额请求（`ping` / `Say hi`、`maxOutputTokens: 1`），不拉起 `agy acp` 子进程、不污染会话，单次仅消耗约 0.0006% 周配额即可锁死并启动 7 天倒计时。
+  - **自动后台调度 + 持久化防重复冷却**：新增即时生效配置 `weeklyWarmup`（默认关闭，开启后每 5 分钟及配额刷新后自动检测）与 `weeklyWarmupGroups`（默认覆盖 `gemini` / `argon` / `claude`，支持设置页按组勾选）；`<pluginHome>/warmup-history.json` 原子持久化历史记录，自动周预热成功冷却 **6 天**、失败冷却 **1 小时**，遇 403 验证要求立即暂停并上报；自动挑选账号真实活跃的最低档代表模型（如 `gemini-3.8-flash-low`、`claude-sonnet-5-5-low`），跳过未开通/已禁用模型。
+  - **手动预热与状态提示**：新增 `quotaWarmup` 远程接口；设置页账号区新增「一键预热」（带内联确认与 4 小时冷却防误触，上限 3 并发），单账号卡片与额度抽屉新增「预热」按钮（单账号跳过 4 小时冷却）与「待预热」徽标，预热完成后自动刷新配额并展示新启动的 7 天倒计时。
+
 **0.4.12**：
 - **适配 `agy 1.6.x` 内置 `schedule` 后台交接**：识别保持 `in_progress` 的 `schedule` 后台移交帧（支持数组 `content` 与深层 `rawOutput` 嵌套），立即以 `background` 结算 `agy_native · schedule` 镜像卡、排空 `inFlightNativeTools` 并启用 `wait_background` 安静落盘，支持等待期间持续插话不取消定时器；真实终态到达时自动唤醒 `wait_background`、跨回合准确补记 `completedMirrors`，并保持取消抑制期间与旧版 `completed` 交接路径下的后台活跃状态一致。
 - **冷重放预算对齐 `agy 1.6.3` 单次输入上限（160KB → 140KB）并完善超长消息截断**：避免长会话冷重建时尾部最新用户输入被静默截断；单条超预算的非工具历史消息保留预算内前缀，对含超大 `tool-call` 参数的 `assistant` 消息保留调用头并截断参数，且混淆模式下的 `system` 截断标记保持完整。
@@ -215,6 +221,8 @@ Helium 使用[共享 Gemini 额度](https://antigravity.google/docs/plans.md)，
 | `promptCloak` | `true` | 提示词混淆：仅在 `engineMode: bridge`（DSH 执行）下生效并默认开启（替换 5 句已知特征英文并在 5 字母以上英文散文词中插入零宽空格），可在设置页关闭；`engineMode: native`（Antigravity 执行）下强制关闭且隐藏该设置项（可即时修改） |
 | `quotaSource` | `cli` | 默认由本机 `agy` 查询额度；设为 `cloudcode` 则读取可用的本机 OAuth 凭据直连 Cloud Code 接口获取套餐档位与预拉取模型权限（可即时修改） |
 | `quotaSwitchThreshold` | `5` | 额度切号阈值（`0..50` 整数百分比，默认 `5`）：每周或 5 小时任一活跃窗口剩余不高于该百分比且池内存在更充裕账号时，提前轮询切到其他账号；设为 `0` 时仅在归零或上游报额度耗尽时切号（可在设置页「额度切号」即时修改） |
+| `weeklyWarmup` | `false` | 7 天周配额自动预热开关（默认关闭）：开启后每 5 分钟及配额刷新后检测满额且未开始倒计时的周配额组，通过 Cloud Code 直连发送 1 次极小额请求启动 7 天周期（成功冷却 6 天、失败冷却 1 小时，可即时修改） |
+| `weeklyWarmupGroups` | `["gemini","argon","claude"]` | 参与 7 天周配额预热的配额组（至少保留 1 组，可在设置页即时修改） |
 | `longDecodeContinuations` | `3` | 自动续写次数（仅在设置页「超长续写」即时修改） |
 | `warmup` | `true` | 加载时启动进程并读取模型目录 |
 
@@ -240,4 +248,4 @@ npm run build && npm test
 
 测试使用 `tests/fake-agy.mjs` 模拟 `agy acp` 与 MCP 客户端，覆盖流式思考与正文、精确用量、工具挂起与回填、并行工具、会话复用与重建、子代理并发、长时工具续等、追加输入、取消、长输出续写、辅助会话与图片输入。
 
-多账号另有独立覆盖：`tests/accounts.test.mjs` 校验账号沙箱布局、环境隔离、空密码钥匙串创建与调度器（会话粘性、按族冷却、LRU 轮转）；`tests/multi-account.test.mjs` 端到端验证「某账号配额耗尽后同一步换号续跑」「冷却按模型族隔离」「池内全部耗尽时明确报错」「额度药丸读取服务该模型的账号」「Pro 账号对 Argon 显示未开通」；`tests/quota-focus.test.mjs` 逐条覆盖模型族与账号权限窗口的解析（Pro/Ultra、独立 Argon 桶、共享池、缺权限、旧版无权限信息）；`tests/failover-classification.test.mjs` 覆盖瞬时限流短冷却后换号、唯一账号限流时交还原始错误与 retry-after、降级线路失败时账号保持可用、不换号；`tests/pool-exhausted.test.mjs` 覆盖全部不可用时的逐账号原因与 retry-after；`tests/verification.test.mjs` 覆盖 Google `403 VALIDATION_REQUIRED` 验证链接校验、不回退 `agy /usage`、`AUTH` 错误归类、多账号换号与单账号验证后自动恢复；`tests/quota-rotation.test.mjs` 覆盖双窗口（每周 + 5 小时）额度识别、低余量主动切号与全低回退、流式 `Individual quota reached` 零泄漏拦截与重置时间解析、思考流吐出后快速可重试切号及 `quotaForModel` 跟随切号；`tests/degrade-fingerprint.test.mjs` 用真实会话回放校验 2048 分块缓存单独出现时不判降级，并校验 Carbon 与 Argon 走同一指纹；`tests/degrade-policy.test.mjs` 覆盖三档 `degradeAction`、Carbon 拦截与设置页即时切换；`tests/bridge-output-bound.test.mjs` 覆盖 `read` 分页与其他工具头尾截取后结果始终不超过 9,600 字节；`tests/native-engine.test.mjs` 覆盖 `engineMode: 'native'` 的参数切换、工作区 `cwd` 绑定、非重叠 MCP 工具过滤、多轮增量续写、`read-only` / `workspace-write` / `danger-full-access` 权限与软链边界校验、内置工具思考流摘要及 `useAiCredits` 同步；`tests/config-boot.test.mjs` 覆盖启动写回（首次写入、已是最新配置时跳过、写入失败只告警）、账号列表改动即时生效，以及账号列表为空时启动、报 `AUTH` 与重新加入账号后恢复服务。
+多账号另有独立覆盖：`tests/accounts.test.mjs` 校验账号沙箱布局、环境隔离、空密码钥匙串创建与调度器（会话粘性、按族冷却、LRU 轮转）；`tests/multi-account.test.mjs` 端到端验证「某账号配额耗尽后同一步换号续跑」「冷却按模型族隔离」「池内全部耗尽时明确报错」「额度药丸读取服务该模型的账号」「Pro 账号对 Argon 显示未开通」；`tests/quota-focus.test.mjs` 逐条覆盖模型族与账号权限窗口的解析（Pro/Ultra、独立 Argon 桶、共享池、缺权限、旧版无权限信息）；`tests/failover-classification.test.mjs` 覆盖瞬时限流短冷却后换号、唯一账号限流时交还原始错误与 retry-after、降级线路失败时账号保持可用、不换号；`tests/pool-exhausted.test.mjs` 覆盖全部不可用时的逐账号原因与 retry-after；`tests/verification.test.mjs` 覆盖 Google `403 VALIDATION_REQUIRED` 验证链接校验、不回退 `agy /usage`、`AUTH` 错误归类、多账号换号与单账号验证后自动恢复；`tests/quota-rotation.test.mjs` 覆盖双窗口（每周 + 5 小时）额度识别、低余量主动切号与全低回退、流式 `Individual quota reached` 零泄漏拦截与重置时间解析、思考流吐出后快速可重试切号及 `quotaForModel` 跟随切号；`tests/degrade-fingerprint.test.mjs` 用真实会话回放校验 2048 分块缓存单独出现时不判降级，并校验 Carbon 与 Argon 走同一指纹；`tests/degrade-policy.test.mjs` 覆盖三档 `degradeAction`、Carbon 拦截与设置页即时切换；`tests/bridge-output-bound.test.mjs` 覆盖 `read` 分页与其他工具头尾截取后结果始终不超过 9,600 字节；`tests/native-engine.test.mjs` 覆盖 `engineMode: 'native'` 的参数切换、工作区 `cwd` 绑定、非重叠 MCP 工具过滤、多轮增量续写、`read-only` / `workspace-write` / `danger-full-access` 权限与软链边界校验、内置工具思考流摘要及 `useAiCredits` 同步；`tests/config-boot.test.mjs` 覆盖启动写回（首次写入、已是最新配置时跳过、写入失败只告警）、账号列表改动即时生效，以及账号列表为空时启动、报 `AUTH` 与重新加入账号后恢复服务；`tests/weekly-warmup.test.mjs` 覆盖 7 天周配额周期检测（空 `resetTime` / 临界重置 / 滑动 7 天满窗）、各族代表模型挑选、6 天成功 / 1 小时失败 / 4 小时手动冷却持久化、Cloud Code 预热报文与 400/5xx/403 处理、运行时自动/手动预热闭环与设置页交互。

@@ -43,6 +43,12 @@ export interface AccountSlot {
   subscriptionName: string | undefined
   /** Models actually entitled on this account's endpoint (`fetchAvailableModels` or ACP `session/new`). */
   availableModels: CatalogModel[] | undefined
+  /** Active raw upstream model ids discovered from `fetchAvailableModels`. */
+  rawModelIds: string[] | undefined
+  /** Upstream Cloud Code project id discovered from `loadCodeAssist`. */
+  projectId: string | undefined
+  /** Whether this account uses the consumer Cloud Code track (`aicode-consumers`). */
+  consumerTrack: boolean | undefined
   /** Whether `availableModels` was observed live in this runtime (as opposed to hydrated from disk cache). */
   catalogObserved: boolean
   /** Per-model offered efforts discovered for this account. */
@@ -85,6 +91,9 @@ export function newSlot(layout: AccountLayout): AccountSlot {
     subscriptionTier: plan?.subscriptionTier,
     subscriptionName: plan?.subscriptionName,
     availableModels: undefined,
+    rawModelIds: undefined,
+    projectId: undefined,
+    consumerTrack: undefined,
     catalogObserved: false,
     effortsByModel: undefined,
     maxTokensByModel: undefined,

@@ -130,6 +130,8 @@ export function apply(ctx, config) {
         promptCloak: config.promptCloak,
         quotaSource: config.quotaSource,
         quotaSwitchThreshold: config.quotaSwitchThreshold,
+        weeklyWarmup: config.weeklyWarmup,
+        weeklyWarmupGroups: config.weeklyWarmupGroups,
         displayName: config.displayName,
         modelDisplayNames: config.modelDisplayNames,
         mirrorNativeSteps: config.mirrorNativeSteps,

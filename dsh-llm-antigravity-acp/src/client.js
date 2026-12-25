@@ -124,6 +124,7 @@ window.__ModuleLoader__.load({
       { id: `${PACKAGE}#${SERVICE}/status`, service: SERVICE, namespace: SERVICE, method: 'status', invocation: { kind: 'direct' }, parameters: [], result: codec('Status', anyObject) },
       { id: `${PACKAGE}#${SERVICE}/quota`, service: SERVICE, namespace: SERVICE, method: 'quota', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: codec('QuotaRequest', optionalObject) }], result: codec('Quota', anyObject) },
       { id: `${PACKAGE}#${SERVICE}/warmup`, service: SERVICE, namespace: SERVICE, method: 'warmup', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: codec('QuotaRequest', optionalObject) }], result: codec('Status', anyObject) },
+      { id: `${PACKAGE}#${SERVICE}/quotaWarmup`, service: SERVICE, namespace: SERVICE, method: 'quotaWarmup', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: codec('QuotaWarmupRequest', optionalObject) }], result: codec('QuotaWarmupResult', anyObject) },
       { id: `${PACKAGE}#${SERVICE}/configure`, service: SERVICE, namespace: SERVICE, method: 'configure', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: false, codec: codec('ConfigureRequest', anyObject) }], result: codec('Status', anyObject) },
       { id: `${PACKAGE}#${SERVICE}/accounts`, service: SERVICE, namespace: SERVICE, method: 'accounts', invocation: { kind: 'direct' }, parameters: [], result: codec('Accounts', anyArray) },
       { id: `${PACKAGE}#${SERVICE}/login`, service: SERVICE, namespace: SERVICE, method: 'login', invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: false, codec: codec('LoginRequest', anyObject) }], result: codec('LoginTicket', anyObject) },
@@ -180,6 +181,7 @@ window.__ModuleLoader__.load({
         },
         quota: (request) => call('quota', request === true ? { force: true } : request && typeof request === 'object' ? request : undefined),
         warmup: (request) => call('warmup', request && typeof request === 'object' ? request : undefined),
+        quotaWarmup: (request) => call('quotaWarmup', request && typeof request === 'object' ? request : undefined),
         configure: (patch) => call('configure', patch),
         accounts: () => call('accounts'),
         login: (request) => call('login', request),
@@ -448,6 +450,7 @@ window.__ModuleLoader__.load({
       '.dsh-agy-badge-verify{padding:1px 8px;font-size:11px;background:color-mix(in srgb, #e0a800 16%, transparent);color:var(--dsw-alias-state-warning-primary, #b45309)}',
       '.dsh-agy-badge-unified{padding:1px 8px;font-size:11px;background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);color:var(--dsw-alias-state-success-primary)}',
       '.dsh-agy-badge-legacy{padding:1px 8px;font-size:11px;background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);color:var(--dsw-alias-state-warn-label)}',
+      '.dsh-agy-badge-warmup{padding:1px 8px;font-size:11px;background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);color:var(--dsw-alias-state-warn-label)}',
       '.dsh-agy-badge-relogin{padding:1px 8px;font-size:11px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);color:var(--dsw-alias-state-error-primary)}',
       '.dsh-agy-tier{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;corner-shape:round;font-size:11px;line-height:18px;font-weight:500;letter-spacing:0.02em;white-space:nowrap;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary)}',
       '.dsh-agy-tier-ultra{background:color-mix(in srgb, var(--dsw-alias-state-done-primary) 13%, transparent);color:var(--dsw-alias-state-done-primary)}',
@@ -477,7 +480,16 @@ window.__ModuleLoader__.load({
       // Account pool.
       '.dsh-agy-accounts{display:flex;flex-direction:column;gap:10px}',
       '.dsh-agy-accounts-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px}',
+      '.dsh-agy-accounts-head-right{display:inline-flex;align-items:center;gap:8px}',
       '.dsh-agy-accounts-title{font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary)}',
+      '.dsh-agy-warmup-groups{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:6px 10px 8px}',
+      '.dsh-agy-warmup-pills{display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px}',
+      '.dsh-agy-warmup-pill{box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;corner-shape:round;border:0.5px solid var(--dsw-alias-border-l3);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:18px;cursor:pointer;outline:none;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}',
+      '@media(hover:hover){.dsh-agy-warmup-pill:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.dsh-agy-warmup-pill[aria-pressed="true"]{background:color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-state-business-primary) 38%, transparent);color:var(--dsw-alias-state-business-primary);font-weight:500}',
+      '.dsh-agy-warmup-pill:disabled{opacity:.45;cursor:default}',
+      '.dsh-agy-warmup-confirm{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);border:0.5px solid var(--dsw-alias-settings-card-stroke);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-agy-quota-head-actions{display:inline-flex;align-items:center;gap:6px}',
       '.dsh-agy-count{font-size:11px;padding:2px 9px;border-radius:999px;corner-shape:round;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}',
       '.dsh-agy-account-list{display:flex;flex-direction:column;gap:10px}',
       '.dsh-agy-account-card{display:flex;flex-direction:column;gap:10px;padding:12px 16px;border:0.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-settings-card-fill)}',
@@ -764,6 +776,8 @@ window.__ModuleLoader__.load({
     const ADD_PENDING = '__draft__'
     /** Pending marker for the "use this Mac's login" row, which owns no key yet either. */
     const USE_SYSTEM_PENDING = '__system__'
+    /** Pending marker for the pool-wide manual weekly warmup action. */
+    const WARMUP_ALL_PENDING = '__warmup_all__'
     const PROXY_ENV_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'NO_PROXY', 'no_proxy']
     const LOOPBACK_NO_PROXY = '127.0.0.1,localhost,::1'
 
@@ -851,11 +865,17 @@ window.__ModuleLoader__.load({
         variant === 'primary' ? 'dsh-agy-btn-primary' : variant === 'danger' ? 'dsh-agy-btn-danger' : '',
         props.className || '',
       ].filter(Boolean).join(' ')
+      const extra = {}
+      if (typeof props.title === 'string') extra.title = props.title
+      for (const [k, v] of Object.entries(props)) {
+        if (k.startsWith('data-') && v !== undefined) extra[k] = v
+      }
       return h('button', {
         type: 'button',
         className,
         disabled,
         onClick: props.onClick,
+        ...extra,
         style: {
           opacity: disabled ? 0.45 : 1,
           cursor: disabled ? 'default' : 'pointer',
@@ -1236,11 +1256,20 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dsh-agy-quota-drawer', 'data-agy-quota': row.id },
         h('div', { className: 'dsh-agy-quota-head' },
           h('span', { className: 'dsh-agy-quota-title' }, headTitle),
-          h(SmallButton, {
-            disabled: busy || loading,
-            onClick: props.onRefresh,
-            className: 'dsh-agy-btn-mini',
-          }, loading ? '…' : t('Refresh', '刷新'))),
+          h('span', { className: 'dsh-agy-quota-head-actions' },
+            props.canWarmup === true
+              ? h(SmallButton, {
+                disabled: busy || loading,
+                onClick: props.onWarmup,
+                className: 'dsh-agy-btn-mini',
+                'data-agy-drawer-warmup': row.id,
+              }, props.warming === true ? '…' : t('Warmup', '预热'))
+              : null,
+            h(SmallButton, {
+              disabled: busy || loading,
+              onClick: props.onRefresh,
+              className: 'dsh-agy-btn-mini',
+            }, loading ? '…' : t('Refresh', '刷新')))),
         !quota && loading
           ? h('div', { className: 'dsh-agy-quota-loading' }, t('Loading…', '读取中…'))
           : quota && quota.status === 'error' && groups.length === 0
@@ -1335,6 +1364,16 @@ window.__ModuleLoader__.load({
                 tierBadge(row.subscriptionTier || (props.quota && props.quota.subscriptionTier), row.subscriptionName || (props.quota && props.quota.subscriptionName)),
                 schedBadge(row),
                 channelBadge(row),
+                Array.isArray(row.weeklyWarmupPending) && row.weeklyWarmupPending.length > 0 && row.enabled !== false && signedIn(row) && !needsVerify && !needsRelogin
+                  ? h('span', {
+                    className: 'dsh-agy-badge dsh-agy-badge-warmup',
+                    'data-agy-warmup-pending': row.weeklyWarmupPending.join(','),
+                    title: t(
+                      `7-day weekly timer not started: ${row.weeklyWarmupPending.map(weeklyWarmupGroupLabel).join(', ')}`,
+                      `7 天周配额倒计时未启动：${row.weeklyWarmupPending.map(weeklyWarmupGroupLabel).join('、')}`,
+                    ),
+                  }, t('Timer idle', '待预热'))
+                  : null,
                 needsVerify ? h('span', {
                   className: 'dsh-agy-badge dsh-agy-badge-verify',
                   'data-agy-verify': 'required',
@@ -1378,6 +1417,15 @@ window.__ModuleLoader__.load({
               disabled: busy,
               onClick: () => props.onToggleQuota(),
             }, t('Quota', '额度'), miniChevron(!!props.quotaOpen)) : null,
+            (signedIn(row) && row.enabled !== false && !needsVerify && !needsRelogin && typeof props.onWarmup === 'function')
+              ? h(SmallButton, {
+                className: 'dsh-agy-btn-row',
+                'data-agy-action': 'warmup-account',
+                disabled: busy,
+                onClick: () => props.onWarmup(),
+                title: t('Send one minimal request per unstarted 100% weekly bucket to start the 7-day timer', '为该账号满额且未开始倒计时的 7 天配额组各发送 1 次极小额请求以启动周期'),
+              }, running('warmup') ? '…' : t('Warmup', '预热'))
+              : null,
             system ? null : h(SmallButton, { className: 'dsh-agy-btn-row', disabled: busy, onClick: () => props.onToggleEnabled() }, running('toggle') ? '…' : row.enabled === false ? t('Enable', '启用') : t('Disable', '停用')),
             signedIn(row)
               ? h(SmallButton, { className: 'dsh-agy-btn-row', disabled: busy, onClick: () => props.onEdit() }, running('save') ? '…' : t('Edit', '编辑'))
@@ -1388,6 +1436,9 @@ window.__ModuleLoader__.load({
           quota: props.quota,
           loading: props.quotaLoading,
           busy,
+          canWarmup: signedIn(row) && row.enabled !== false && !needsVerify && !needsRelogin && typeof props.onWarmup === 'function',
+          warming: running('warmup'),
+          onWarmup: () => props.onWarmup && props.onWarmup(),
           onRefresh: () => props.onRefreshQuota(),
         }) : null,
         cooldowns.length > 0 ? h('div', { className: 'dsh-agy-cooldowns' },
@@ -1672,6 +1723,8 @@ window.__ModuleLoader__.load({
       const [quotaLoading, setQuotaLoading] = React.useState({})
       // The machine row asks for a second click before its login leaves the list.
       const [confirmRemoveId, setConfirmRemoveId] = React.useState(null)
+      const [confirmWarmupAll, setConfirmWarmupAll] = React.useState(false)
+      const [warmupBanner, setWarmupBanner] = React.useState(null)
       const editingRef = React.useRef(null)
       // Polls always read the newest tickets, never the render that opened the effect.
       const ticketsRef = React.useRef(tickets)
@@ -1898,6 +1951,50 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const warmupAccount = async (row) => {
+        if (busy || typeof props.client.quotaWarmup !== 'function') return
+        setPending({ id: row.id, kind: 'warmup' })
+        remember(setRowErrors, row.id, null)
+        remember(setRowNotices, row.id, null)
+        try {
+          const summary = await props.client.quotaWarmup({ accountId: row.id })
+          const formatted = formatWarmupSummary(summary)
+          if (formatted.isError) remember(setRowErrors, row.id, formatted.text)
+          else remember(setRowNotices, row.id, formatted.text)
+          const status = await props.client.status().catch(() => null)
+          if (status && typeof props.onStatus === 'function') props.onStatus(status)
+          if (openQuotas[row.id] || (summary && summary.warmed > 0)) {
+            loadAccountQuota(row, true)
+          }
+        } catch (error) {
+          remember(setRowErrors, row.id, messageOf(error))
+        } finally {
+          setPending(null)
+        }
+      }
+
+      const warmupAllAccounts = async () => {
+        if (busy || typeof props.client.quotaWarmup !== 'function') return
+        setConfirmWarmupAll(false)
+        setPending({ id: WARMUP_ALL_PENDING, kind: 'warmup' })
+        setWarmupBanner(null)
+        setPanelError(null)
+        try {
+          const summary = await props.client.quotaWarmup({})
+          const formatted = formatWarmupSummary(summary)
+          setWarmupBanner({ kind: formatted.isError ? 'error' : 'notice', text: formatted.text })
+          const status = await props.client.status().catch(() => null)
+          if (status && typeof props.onStatus === 'function') props.onStatus(status)
+          for (const row of rows) {
+            if (row && openQuotas[row.id]) loadAccountQuota(row, true)
+          }
+        } catch (error) {
+          setWarmupBanner({ kind: 'error', text: messageOf(error) })
+        } finally {
+          setPending(null)
+        }
+      }
+
       const openEditor = (row) => {
         remember(setRowErrors, row.id, null)
         setEditorId(row.id)
@@ -1992,11 +2089,44 @@ window.__ModuleLoader__.load({
       const activeEditorRow = editorId === null ? null : (rows.filter((entry) => entry && entry.id === editorId)[0] || null)
       const hasSystem = rows.some((entry) => entry !== null && typeof entry === 'object' && entry.system === true)
       const shownError = listLoaded ? panelError : messageOf(accountsNotLoaded())
+      const supportsQuotaWarmup = typeof props.client.quotaWarmup === 'function'
+      const hasWarmableAccount = listLoaded && rows.some((entry) => entry !== null && typeof entry === 'object'
+        && entry.enabled !== false && signedIn(entry) && !entry.verificationRequired && !entry.reloginRequired)
 
       return h('div', { className: 'dsh-agy-accounts' },
         h('div', { className: 'dsh-agy-accounts-head' },
           h('span', { className: 'dsh-agy-accounts-title' }, t('Accounts', '账号')),
-          h('span', { className: 'dsh-agy-count' }, listLoaded ? t(`${rows.length} configured`, `共 ${rows.length} 个`) : '—')),
+          h('span', { className: 'dsh-agy-accounts-head-right' },
+            supportsQuotaWarmup ? h(SmallButton, {
+              className: 'dsh-agy-btn-mini',
+              'data-agy-action': 'warmup-all',
+              disabled: busy || !hasWarmableAccount,
+              onClick: () => { setWarmupBanner(null); setConfirmWarmupAll((prev) => !prev) },
+            }, running(WARMUP_ALL_PENDING, 'warmup') ? t('Warming…', '预热中…') : t('Warmup all', '一键预热')) : null,
+            h('span', { className: 'dsh-agy-count' }, listLoaded ? t(`${rows.length} configured`, `共 ${rows.length} 个`) : '—'))),
+        confirmWarmupAll ? h('div', { className: 'dsh-agy-warmup-confirm', 'data-agy-warmup-confirm': 'all' },
+          h('span', {}, t(
+            'Send one minimal Cloud Code request to each unstarted 100% weekly bucket to start its 7-day countdown (4h cooldown).',
+            '将为号池中满额且未开始 7 天倒计时的配额组各发送 1 次极小额请求以启动周期（4 小时冷却）。',
+          )),
+          h('span', { className: 'dsh-agy-remove-confirm' },
+            h(SmallButton, {
+              variant: 'primary',
+              className: 'dsh-agy-btn-mini',
+              'data-agy-action': 'confirm-warmup-all',
+              disabled: busy,
+              onClick: () => void warmupAllAccounts(),
+            }, t('Warmup now', '立即预热')),
+            h(SmallButton, {
+              className: 'dsh-agy-btn-mini',
+              disabled: busy,
+              onClick: () => setConfirmWarmupAll(false),
+            }, t('Cancel', '取消')))) : null,
+        warmupBanner ? h('div', {
+          role: warmupBanner.kind === 'error' ? 'alert' : 'status',
+          className: warmupBanner.kind === 'error' ? 'dsh-agy-row-alert' : 'dsh-agy-row-notice',
+          'data-agy-warmup-banner': warmupBanner.kind,
+        }, warmupBanner.text) : null,
         h('div', { className: 'dsh-agy-account-list' }, ...rows.map((row) => h(AccountCard, {
           key: row.id,
           row,
@@ -2013,6 +2143,7 @@ window.__ModuleLoader__.load({
           notice: rowNotices[row.id] || null,
           onToggleQuota: () => toggleAccountQuota(row),
           onRefreshQuota: () => loadAccountQuota(row, true),
+          onWarmup: supportsQuotaWarmup ? () => void warmupAccount(row) : undefined,
           onToggleEnabled: () => toggleRow(row),
           onRemove: () => removeRow(row),
           confirmingRemove: confirmRemoveId === row.id,
@@ -2729,6 +2860,91 @@ window.__ModuleLoader__.load({
       { value: 0, label: t('Exhausted only', '仅耗尽时切号') },
     ]
 
+    const WEEKLY_WARMUP_GROUP_ORDER = ['gemini', 'argon', 'claude']
+    const weeklyWarmupGroupLabel = (group) => ({
+      gemini: 'Gemini',
+      argon: 'Argon',
+      claude: 'Claude / GPT',
+    }[group] || String(group))
+
+    const weeklyWarmupOptions = () => [
+      { value: false, label: t('Off', '关闭') },
+      { value: true, label: t('On (every 5m)', '开启（每 5 分钟检查）') },
+    ]
+
+    const weeklyWarmupHintProps = () => optionHintProps({
+      zh: {
+        lead: '多账号号池下，待命账号的 7 天周配额若一直满额且未触发过请求，倒计时不会启动',
+        rows: [
+          ['开启', '每 5 分钟及配额刷新后自动检测 100% 且未计时的周配额组，通过 Cloud Code 直连发送 1 次极小额请求启动 7 天倒计时'],
+          ['冷却防重复', '成功冷却 6 天、失败冷却 1 小时，不启动 ACP 子进程、不污染会话'],
+          ['关闭', '不自动预热，仍可随时在下方账号列表中手动一键预热或单账号预热'],
+        ],
+      },
+      en: {
+        lead: 'In a multi-account pool, an untouched 100% weekly bucket will not start its 7-day reset timer until a request runs',
+        rows: [
+          ['On', 'Scans every 5 minutes and on quota refresh, sending one minimal Cloud Code ping per unstarted or reset 100% weekly bucket'],
+          ['Cooldowns', '6-day cooldown on success and 1-hour cooldown on failure; never spawns an ACP session'],
+          ['Off', 'Disables automatic warmup; manual per-account and pool-wide warmup remain available below'],
+        ],
+      },
+    })
+
+    const formatWarmupSummary = (summary) => {
+      if (!summary || typeof summary !== 'object') {
+        return { isError: false, text: t('Warmup completed', '预热已完成') }
+      }
+      const warmed = Number(summary.warmed) || 0
+      const skipped = Number(summary.skipped) || 0
+      const failed = Number(summary.failed) || 0
+      const items = Array.isArray(summary.items) ? summary.items : []
+      if (warmed > 0 && failed === 0) {
+        return {
+          isError: false,
+          text: skipped > 0
+            ? t(`Warmed ${warmed} weekly bucket(s), skipped ${skipped}.`, `已预热 ${warmed} 个周配额组，跳过 ${skipped} 个。`)
+            : t(`Warmed ${warmed} weekly bucket(s). 7-day countdown started.`, `已预热 ${warmed} 个周配额组，7 天倒计时已启动。`),
+        }
+      }
+      if (warmed > 0 && failed > 0) {
+        return {
+          isError: false,
+          text: t(`Warmed ${warmed} bucket(s), ${failed} failed.`, `已预热 ${warmed} 个配额组，${failed} 个失败。`),
+        }
+      }
+      if (failed > 0) {
+        const firstFail = items.find((item) => item && item.status === 'failed' && item.error)
+        const detail = firstFail && firstFail.error ? `: ${firstFail.error}` : ''
+        return {
+          isError: true,
+          text: t(`Warmup failed (${failed})${detail}`, `预热失败（${failed}）${detail}`),
+        }
+      }
+      if (items.some((item) => item && item.reason === 'cooldown')) {
+        return {
+          isError: false,
+          text: t(`All full weekly buckets are in cooldown (skipped ${skipped}).`, `所有满额周配额组均在冷却期内（跳过 ${skipped} 个）。`),
+        }
+      }
+      if (items.some((item) => item && item.reason === 'verification-required')) {
+        return {
+          isError: true,
+          text: t('Account requires Google verification before warmup.', '该账号需要先完成 Google 验证后再预热。'),
+        }
+      }
+      if (items.some((item) => item && item.reason === 'relogin-required' || item && item.reason === 'not-signed-in')) {
+        return {
+          isError: true,
+          text: t('Account must be signed in before warmup.', '该账号未登录或凭据已失效，请先重新登录。'),
+        }
+      }
+      return {
+        isError: false,
+        text: t('All 7-day weekly timers are already running; no warmup needed.', '所有 7 天周配额倒计时均已启动，无需预热。'),
+      }
+    }
+
     /** Long-decode choices: Antigravity's control over how far one reply may run. */
     const decodeOptions = () => [
       { value: 0, label: t('Off', '关闭') },
@@ -2965,6 +3181,53 @@ window.__ModuleLoader__.load({
               onToggle: (next) => setOpenKey(next ? 'quotaSwitch' : null),
               onChange: (v) => void applyPatch({ quotaSwitchThreshold: v }),
             }),
+            typeof status.weeklyWarmup === 'boolean' ? h(ChoiceRow, {
+              label: t('Weekly warmup', '7天周配额预热'),
+              ...weeklyWarmupHintProps(),
+              options: weeklyWarmupOptions(),
+              value: status.weeklyWarmup === true,
+              note: status.lastQuotaWarmup
+                ? (() => {
+                  const s = status.lastQuotaWarmup
+                  return t(
+                    `Last run: warmed ${Number(s.warmed) || 0} · skipped ${Number(s.skipped) || 0}${Number(s.failed) > 0 ? ` · failed ${Number(s.failed)}` : ''}`,
+                    `最近一次：已预热 ${Number(s.warmed) || 0} 组 · 跳过 ${Number(s.skipped) || 0} 组${Number(s.failed) > 0 ? ` · 失败 ${Number(s.failed)} 组` : ''}`,
+                  )
+                })()
+                : undefined,
+              disabled: busy,
+              open: openKey === 'weeklyWarmup',
+              onToggle: (next) => setOpenKey(next ? 'weeklyWarmup' : null),
+              onChange: (v) => void applyPatch({ weeklyWarmup: v }),
+            }) : null,
+            status.weeklyWarmup === true ? (() => {
+              const selectedGroups = Array.isArray(status.weeklyWarmupGroups) && status.weeklyWarmupGroups.length > 0
+                ? status.weeklyWarmupGroups
+                : WEEKLY_WARMUP_GROUP_ORDER
+              const toggleGroup = (group) => {
+                const active = selectedGroups.includes(group)
+                if (active && selectedGroups.length <= 1) return
+                const next = active
+                  ? selectedGroups.filter((entry) => entry !== group)
+                  : WEEKLY_WARMUP_GROUP_ORDER.filter((entry) => entry === group || selectedGroups.includes(entry))
+                void applyPatch({ weeklyWarmupGroups: next })
+              }
+              return h('div', { className: 'dsh-agy-warmup-groups', 'data-agy-warmup-groups': 'true' },
+                h('span', { className: 'dsh-agy-label' }, t('Warmup groups', '预热配额组')),
+                h('span', { className: 'dsh-agy-warmup-pills', role: 'group', 'aria-label': t('Warmup groups', '预热配额组') },
+                  ...WEEKLY_WARMUP_GROUP_ORDER.map((group) => {
+                    const active = selectedGroups.includes(group)
+                    return h('button', {
+                      key: group,
+                      type: 'button',
+                      className: 'dsh-agy-warmup-pill',
+                      'data-agy-warmup-group': group,
+                      'aria-pressed': active,
+                      disabled: busy || (active && selectedGroups.length <= 1),
+                      onClick: () => toggleGroup(group),
+                    }, weeklyWarmupGroupLabel(group))
+                  })))
+            })() : null,
             status.engineMode === 'native' && typeof status.mirrorNativeSteps === 'boolean' ? h(ChoiceRow, {
               label: t('Native tool steps', '原生工具分步显示'),
               hint: t('Show built-in tools as separate steps and post progress while waiting for background agents. Applies to the next turn.',

@@ -39,6 +39,10 @@ export const ENGINE_MODES = ['bridge', 'native'];
 export const QUOTA_SOURCES = ['cli', 'cloudcode'];
 /** Default proactive rotation threshold, in percent of remaining quota. */
 export const DEFAULT_QUOTA_SWITCH_THRESHOLD = 5;
+/** Quota groups eligible for automatic and manual 7-day weekly quota warmup. */
+export const WEEKLY_WARMUP_GROUPS = ['gemini', 'argon', 'claude'];
+/** Default quota groups included in 7-day weekly warmup. */
+export const DEFAULT_WEEKLY_WARMUP_GROUPS = ['gemini', 'argon', 'claude'];
 function maybeVolatile(schema) {
     const candidate = schema;
     return typeof candidate.volatile === 'function' ? candidate.volatile() : schema;
@@ -90,6 +94,8 @@ export const Config = z.object({
     promptCloak: maybeVolatile(z.boolean().default(true)),
     quotaSource: maybeVolatile(z.union(QUOTA_SOURCES).default('cli')),
     quotaSwitchThreshold: maybeVolatile(z.number().step(1).min(0).max(50).default(DEFAULT_QUOTA_SWITCH_THRESHOLD)),
+    weeklyWarmup: maybeVolatile(z.boolean().default(false)),
+    weeklyWarmupGroups: maybeVolatile(z.array(z.union(WEEKLY_WARMUP_GROUPS)).default([...DEFAULT_WEEKLY_WARMUP_GROUPS])),
     mirrorNativeSteps: maybeVolatile(z.boolean().default(true)),
     // The published schemastery declarations type `.volatile()` fields as plain values.
 });
@@ -143,4 +149,22 @@ export function asQuotaSource(value) {
  */
 export function asQuotaSwitchThreshold(value) {
     return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 50 ? value : undefined;
+}
+/**
+ * Normalize a weekly warmup group list: valid, deduplicated, and non-empty.
+ * @param value - candidate group array.
+ * @returns normalized groups, or undefined when invalid or empty.
+ */
+export function asWeeklyWarmupGroups(value) {
+    if (!Array.isArray(value))
+        return undefined;
+    const out = [];
+    for (const entry of value) {
+        if (typeof entry !== 'string' || !WEEKLY_WARMUP_GROUPS.includes(entry))
+            return undefined;
+        const group = entry;
+        if (!out.includes(group))
+            out.push(group);
+    }
+    return out.length > 0 ? out : undefined;
 }

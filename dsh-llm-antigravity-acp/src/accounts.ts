@@ -215,6 +215,10 @@ export interface AccountStatus {
   weight: number
   /** Proxy URL declared for this account, or empty when it inherits the harness proxy. */
   proxyUrl: string
+  /** Quota groups on this account whose 7-day weekly bucket is 100% full with an unstarted or reset timer. */
+  weeklyWarmupPending?: readonly ('gemini' | 'argon' | 'claude')[]
+  /** ISO timestamp of the most recent successful 7-day weekly quota warmup ping on this account. */
+  lastQuotaWarmupAt?: string
   /** Tokens reported for this account since the provider process started. */
   usage: { inputTokens: number; outputTokens: number; totalTokens: number }
 }

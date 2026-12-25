@@ -15,10 +15,10 @@ import { AcpProcess } from "./acp-process.js";
 import { applyModelAndEffort, detachBridge, freshReanswer, historyPrefixIntact, isForegroundSteerMessage, isOwnMessage, MAIN_PURPOSE, mountBridge, pendingInput, permissionState, planPrompt, } from "./acp-session.js";
 import { AccountPool, accountEnv, accountProfileOf, accountVisibleModels, buildLayouts, ensureLayout, familyForModel, loginCommand, pluginHome, proxyUrlFromEnv, readAccountAuthIdentity, readAccountEmail, SYSTEM_ACCOUNT_ID, TRANSIENT_COOLDOWN_MS, } from "./accounts.js";
 import { ModelCatalog, intersectVisible, isListedModel, nearestEffort } from "./catalog.js";
-import { asDegradeAction, asEffort, asEngineMode, asQuotaSource, asQuotaSwitchThreshold, current, DEFAULT_QUOTA_SWITCH_THRESHOLD, EFFORTS } from "./config.js";
+import { asDegradeAction, asEffort, asEngineMode, asQuotaSource, asQuotaSwitchThreshold, asWeeklyWarmupGroups, current, DEFAULT_QUOTA_SWITCH_THRESHOLD, DEFAULT_WEEKLY_WARMUP_GROUPS, EFFORTS } from "./config.js";
 import { AcpTurn, AWAIT_TOOL, AWAIT_TOOL_NAME, CALL_TOOL, CALL_TOOL_NAME, degradedRouteError, INVALID_ARGUMENT_NOTICE, isModelCapacityFailure, isReanswerFailure, pumpStep, relayNotice } from "./conversation.js";
 import { ASK_USER_QUESTION_TOOL, buildAskUserQuestionArgs, elicitationResultFromToolOutcome, isTimedAskUserQuestionSchema, normalizeAskUserQuestionArgs, parseElicitationForm, } from "./elicitation.js";
-import { AuthRejectedError, readSubscriptionPlan, VerificationRequiredError } from "./cloudcode.js";
+import { AuthRejectedError, inspectCloudCodeAccount, readSubscriptionPlan, sendCloudCodeWarmupPing, VerificationRequiredError, } from "./cloudcode.js";
 import { COMPACT_ENV, ContextProbe, officialWindow } from "./context-window.js";
 import { hasFileSession, loginFiles } from "./credential-files.js";
 import { forgetCachedPlan, readCachedPlan, writeCachedPlan } from "./plan-cache.js";
@@ -29,6 +29,7 @@ import { McpBridge } from "./mcp-bridge.js";
 import { hasNativeMirrorTool, NATIVE_MIRROR_TOOL_NAME } from "./native-mirror.js";
 import { agyAtLeast, BRIDGE_AGENT, GPT_OSS_CONTEXT_WINDOW, LOCKED_CONTEXT_WINDOW, loginArgs, readVersion, resolveAgyBinary, syncBridgeAgent, syncOAuthToken, UNLOCKED_CONTEXT_WINDOW, } from "./preflight.js";
 import { blockingExhaustedBucket, effectiveRemainingFraction, groupKindOf, QUOTA_EXHAUSTED_FRACTION, QuotaReader, resolveModelQuota } from "./quota.js";
+import { AUTO_WARMUP_SCAN_INTERVAL_MS, AUTO_WARMUP_STEP_DELAY_MS, AUTO_WARMUP_STEP_JITTER_MS, collectWeeklyWarmupBuckets, MANUAL_WARMUP_ACCOUNT_CONCURRENCY, MANUAL_WARMUP_BUCKET_DELAY_MS, pendingWeeklyWarmupFamilies, pickWarmupModelForGroup, WARMUP_POST_REFRESH_DELAY_MS, warmupAccountKey, WarmupHistoryStore, } from "./warmup.js";
 import { RouteHealth } from "./route-health.js";
 import { RunFingerprintCache } from "./run-fingerprint.js";
 import { SessionStore } from "./session-store.js";
@@ -171,6 +172,15 @@ export class AntigravityRuntime {
     quotaRefreshTasks = new Set();
     quotaRefreshInFlight = new Set();
     quotaSweepAt = 0;
+    warmupHistory;
+    warmupUnhealthyHosts = new Map();
+    warmupAbort = new AbortController();
+    quotaWarmupTasks = new Set();
+    accountAutoWarmupInFlight = new Set();
+    autoWarmupInFlight;
+    manualWarmupCount = 0;
+    weeklyWarmupSweepAt = 0;
+    lastQuotaWarmup;
     /** Shared account-email pass, so concurrent callers pay for at most one round trip. */
     emailRefreshInFlight;
     /** Completion time of the last account-email pass; `0` forces the next call. */
@@ -199,6 +209,10 @@ export class AntigravityRuntime {
         // keeps it under the plugin home, so a list the user emptied still boots and
         // can gain an account from the settings page afterwards.
         this.primaryHome = (this.pool.get(SYSTEM_ACCOUNT_ID) ?? layouts[0])?.geminiDir ?? pluginHome(host.config.home);
+        const historyPath = host.warmupHistoryPath !== undefined
+            ? (host.warmupHistoryPath.length > 0 ? host.warmupHistoryPath : undefined)
+            : join(pluginHome(host.config.home), 'warmup-history.json');
+        this.warmupHistory = new WarmupHistoryStore(historyPath);
         this.sessions = new SessionStore(join(this.primaryHome, 'session-index.json'));
         this.catalog = new ModelCatalog(join(this.primaryHome, 'catalog.json'));
         this.catalog.applyVisibility(this.providerVisible());
@@ -410,6 +424,16 @@ export class AntigravityRuntime {
             ?? asQuotaSwitchThreshold(current(this.host.config.quotaSwitchThreshold))
             ?? DEFAULT_QUOTA_SWITCH_THRESHOLD;
     }
+    /** Whether automatic 7-day weekly quota warmup is enabled. */
+    weeklyWarmup() {
+        const raw = this.overrides.weeklyWarmup ?? current(this.host.config.weeklyWarmup);
+        return raw === true;
+    }
+    /** Quota groups included in 7-day weekly quota warmup. */
+    weeklyWarmupGroups() {
+        const raw = this.overrides.weeklyWarmupGroups ?? current(this.host.config.weeklyWarmupGroups);
+        return asWeeklyWarmupGroups(raw) ?? [...DEFAULT_WEEKLY_WARMUP_GROUPS];
+    }
     /** Provider-level model allowlist; empty offers every advertised family. */
     providerVisible() {
         return accountVisibleModels(this.overrides.visibleModels ?? current(this.host.config.visibleModels));
@@ -454,6 +478,7 @@ export class AntigravityRuntime {
         const prevEngineMode = this.engineMode();
         const prevEffectiveCloak = this.effectivePromptCloak(prevEngineMode);
         const prevQuotaSource = this.quotaSource();
+        const prevWeeklyWarmup = this.weeklyWarmup();
         const next = { ...patch };
         if (next.visibleModels !== undefined)
             next.visibleModels = accountVisibleModels(next.visibleModels);
@@ -484,6 +509,10 @@ export class AntigravityRuntime {
             this.applyAccounts();
         if (next.visibleModels !== undefined)
             this.catalog.applyVisibility(this.providerVisible());
+        if (!prevWeeklyWarmup && this.weeklyWarmup()) {
+            this.weeklyWarmupSweepAt = 0;
+            this.scheduleAutoWeeklyWarmup();
+        }
         this.notifyModelsChanged();
         return this.status();
     }
@@ -598,6 +627,9 @@ export class AntigravityRuntime {
         slot.verification = undefined;
         slot.relogin = undefined;
         slot.availableModels = undefined;
+        slot.rawModelIds = undefined;
+        slot.projectId = undefined;
+        slot.consumerTrack = undefined;
         slot.catalogObserved = false;
         slot.effortsByModel = undefined;
         slot.maxTokensByModel = undefined;
@@ -636,6 +668,12 @@ export class AntigravityRuntime {
         }
         if (snapshot.disabledModels !== undefined)
             slot.disabledModels = [...snapshot.disabledModels];
+        if (snapshot.rawModelIds !== undefined && snapshot.rawModelIds.length > 0)
+            slot.rawModelIds = [...snapshot.rawModelIds];
+        if (snapshot.projectId !== undefined)
+            slot.projectId = snapshot.projectId;
+        if (snapshot.consumerTrack !== undefined)
+            slot.consumerTrack = snapshot.consumerTrack;
         if (snapshot.effortsByModel !== undefined)
             slot.effortsByModel = { ...snapshot.effortsByModel };
         if (snapshot.maxTokensByModel !== undefined)
@@ -1009,6 +1047,10 @@ export class AntigravityRuntime {
             promptCloak: this.promptCloak(),
             quotaSource: this.quotaSource(),
             quotaSwitchThreshold: this.quotaSwitchThreshold(),
+            weeklyWarmup: this.weeklyWarmup(),
+            weeklyWarmupGroups: this.weeklyWarmupGroups(),
+            quotaWarmupRunning: this.autoWarmupInFlight !== undefined || this.manualWarmupCount > 0 || this.accountAutoWarmupInFlight.size > 0,
+            ...(this.lastQuotaWarmup !== undefined ? { lastQuotaWarmup: this.lastQuotaWarmup } : {}),
             mirrorNativeSteps: this.mirrorNativeSteps(),
             models: this.catalog.list().map(m => ({ ...m })),
             availableModels: this.catalog.availableModels().map(m => ({ ...m })),
@@ -1049,6 +1091,9 @@ export class AntigravityRuntime {
      * @returns the quota snapshot.
      */
     async quotaFor(accountId, force = false) {
+        return this.quotaForInternal(accountId, force, {});
+    }
+    async quotaForInternal(accountId, force = false, options = {}) {
         const id = accountId
             ?? this.lastAccount
             ?? (this.slots.has(SYSTEM_ACCOUNT_ID)
@@ -1117,8 +1162,14 @@ export class AntigravityRuntime {
         else if (slot.subscriptionTier === undefined) {
             await this.ensureSubscriptionPlan(slot);
         }
-        if (snapshot.status === 'ok')
+        if (snapshot.status === 'ok') {
             this.applyQuotaToSlot(slot, snapshot);
+            if (options.skipAutoWarmup !== true && this.weeklyWarmup() && !this.disposed) {
+                const pending = pendingWeeklyWarmupFamilies(snapshot, this.weeklyWarmupGroups(), Date.now());
+                if (pending.length > 0)
+                    this.scheduleAccountWeeklyWarmup(slot.layout.id);
+            }
+        }
         return this.attachKnownPlan(slot, snapshot);
     }
     /**
@@ -1334,6 +1385,16 @@ export class AntigravityRuntime {
                 priority: layout.priority,
                 weight: layout.weight,
                 proxyUrl: proxyUrlFromEnv(layout.env),
+                ...(() => {
+                    if (!layout.enabled || slot?.verification !== undefined || slot?.relogin !== undefined)
+                        return {};
+                    const pending = pendingWeeklyWarmupFamilies(this.quota.peekFor(layout.id), this.weeklyWarmupGroups(), Date.now());
+                    return pending.length > 0 ? { weeklyWarmupPending: pending } : {};
+                })(),
+                ...(() => {
+                    const warmedAt = this.warmupHistory.lastWarmedAt(layout.id);
+                    return warmedAt !== undefined ? { lastQuotaWarmupAt: warmedAt } : {};
+                })(),
                 usage: {
                     inputTokens: slot?.usage.inputTokens ?? 0,
                     outputTokens: slot?.usage.outputTokens ?? 0,
@@ -1627,6 +1688,7 @@ export class AntigravityRuntime {
     }
     async disposeOnce() {
         this.disposed = true;
+        this.warmupAbort.abort();
         if (this.sweeper !== undefined)
             clearInterval(this.sweeper);
         if (this.emailRefreshInFlight !== undefined) {
@@ -1637,6 +1699,9 @@ export class AntigravityRuntime {
         }
         if (this.quotaRefreshTasks.size > 0) {
             await Promise.allSettled([...this.quotaRefreshTasks]);
+        }
+        if (this.quotaWarmupTasks.size > 0) {
+            await Promise.allSettled([...this.quotaWarmupTasks]);
         }
         const pendingExits = [];
         const awaitBoundedChildExit = (child) => new Promise((resolve) => {
@@ -4664,6 +4729,514 @@ export class AntigravityRuntime {
                     this.scheduleQuotaRefresh(slot.layout.id, false);
             }
         }
+        if (!this.disposed && this.weeklyWarmup()) {
+            const scanInterval = this.host.warmupScanIntervalMs ?? AUTO_WARMUP_SCAN_INTERVAL_MS;
+            if (now - this.weeklyWarmupSweepAt >= scanInterval && this.autoWarmupInFlight === undefined) {
+                this.weeklyWarmupSweepAt = now;
+                this.scheduleAutoWeeklyWarmup();
+            }
+        }
+    }
+    sleepWarmup(ms) {
+        if (ms <= 0 || this.disposed || this.warmupAbort.signal.aborted)
+            return Promise.resolve();
+        return new Promise((resolve) => {
+            const onAbort = () => {
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(() => {
+                this.warmupAbort.signal.removeEventListener('abort', onAbort);
+                resolve();
+            }, ms);
+            timer.unref?.();
+            this.warmupAbort.signal.addEventListener('abort', onAbort, { once: true });
+        });
+    }
+    isSlotWarmupEligible(slot) {
+        if (slot === undefined || !slot.layout.enabled)
+            return false;
+        if (slot.verification !== undefined || slot.relogin !== undefined)
+            return false;
+        if (typeof slot.email !== 'string' || slot.email.trim().length === 0)
+            return false;
+        return true;
+    }
+    async ensureWarmupInventory(slot) {
+        if (slot.rawModelIds !== undefined && slot.rawModelIds.length > 0 && slot.projectId !== undefined)
+            return;
+        const env = accountEnv(slot.layout);
+        const inspected = await inspectCloudCodeAccount({
+            layout: slot.layout,
+            binary: this.binary,
+            version: this.contextProbe.current?.version,
+            env,
+            runCommand: this.host.runCommand,
+            unhealthyHosts: this.warmupUnhealthyHosts,
+            ...(this.host.cloudCodeTransport !== undefined ? { transport: this.host.cloudCodeTransport } : {}),
+        });
+        if (inspected === undefined || this.disposed || this.slots.get(slot.layout.id) !== slot)
+            return;
+        if (inspected.projectId !== undefined)
+            slot.projectId = inspected.projectId;
+        if (inspected.consumerTrack !== undefined)
+            slot.consumerTrack = inspected.consumerTrack;
+        if (inspected.rawModelIds !== undefined && inspected.rawModelIds.length > 0) {
+            slot.rawModelIds = [...inspected.rawModelIds];
+        }
+        if (inspected.disabledModels.length > 0)
+            slot.disabledModels = [...inspected.disabledModels];
+        if (inspected.models.length > 0) {
+            slot.availableModels = inspected.models.map(m => ({ ...m }));
+            slot.effortsByModel = { ...inspected.effortsByModel };
+            slot.maxTokensByModel = { ...inspected.maxTokensByModel };
+            slot.catalogObserved = true;
+            this.syncSlotCatalogCache(slot);
+        }
+        if (inspected.subscriptionTier !== undefined) {
+            slot.subscriptionTier = inspected.subscriptionTier;
+            if (inspected.subscriptionName !== undefined)
+                slot.subscriptionName = inspected.subscriptionName;
+            writeCachedPlan(slot.layout.geminiDir, {
+                subscriptionTier: inspected.subscriptionTier,
+                ...(inspected.subscriptionName !== undefined ? { subscriptionName: inspected.subscriptionName } : {}),
+            });
+        }
+    }
+    async warmAccountWeeklyBuckets(slot, options) {
+        const items = [];
+        const accountId = slot.layout.id;
+        const accountLabel = this.accountLabel(slot.layout);
+        if (!slot.layout.enabled) {
+            if (options.mode === 'manual-account') {
+                items.push({ accountId, accountLabel, group: options.groups[0] ?? 'gemini', bucketId: '', status: 'skipped', reason: 'disabled' });
+            }
+            return { items, warmedAny: false };
+        }
+        if (slot.verification !== undefined) {
+            if (options.mode === 'manual-account') {
+                items.push({
+                    accountId,
+                    accountLabel,
+                    group: options.groups[0] ?? 'gemini',
+                    bucketId: '',
+                    status: 'skipped',
+                    reason: 'verification-required',
+                    error: slot.verification.message,
+                });
+            }
+            return { items, warmedAny: false };
+        }
+        if (slot.relogin !== undefined) {
+            if (options.mode === 'manual-account') {
+                items.push({
+                    accountId,
+                    accountLabel,
+                    group: options.groups[0] ?? 'gemini',
+                    bucketId: '',
+                    status: 'skipped',
+                    reason: 'relogin-required',
+                    error: slot.relogin.message,
+                });
+            }
+            return { items, warmedAny: false };
+        }
+        if (typeof slot.email !== 'string' || slot.email.trim().length === 0) {
+            slot.email = await this.slotEmail(slot);
+            if (this.disposed)
+                return { items, warmedAny: false };
+            if (typeof slot.email !== 'string' || slot.email.trim().length === 0) {
+                if (options.mode === 'manual-account') {
+                    items.push({ accountId, accountLabel, group: options.groups[0] ?? 'gemini', bucketId: '', status: 'skipped', reason: 'not-signed-in' });
+                }
+                return { items, warmedAny: false };
+            }
+        }
+        const forceRead = options.mode !== 'auto';
+        const snapshot = await this.quotaForInternal(accountId, forceRead, { skipAutoWarmup: true });
+        if (this.disposed || this.slots.get(accountId) !== slot)
+            return { items, warmedAny: false };
+        if (snapshot.status !== 'ok') {
+            if (options.mode === 'manual-account') {
+                items.push({
+                    accountId,
+                    accountLabel,
+                    group: options.groups[0] ?? 'gemini',
+                    bucketId: '',
+                    status: snapshot.verificationRequired || snapshot.reloginRequired || snapshot.notSignedIn ? 'skipped' : 'failed',
+                    reason: snapshot.verificationRequired ? 'verification-required' : (snapshot.reloginRequired || snapshot.notSignedIn ? 'relogin-required' : 'quota-error'),
+                    ...(snapshot.error !== undefined ? { error: snapshot.error } : {}),
+                });
+            }
+            return { items, warmedAny: false };
+        }
+        const now = Date.now();
+        const candidates = collectWeeklyWarmupBuckets(snapshot, options.groups, now);
+        if (candidates.length === 0) {
+            if (options.mode === 'manual-account') {
+                items.push({
+                    accountId,
+                    accountLabel,
+                    group: options.groups[0] ?? 'gemini',
+                    bucketId: '',
+                    status: 'skipped',
+                    reason: 'timer-active',
+                });
+            }
+            return { items, warmedAny: false };
+        }
+        const accountKey = warmupAccountKey(accountId, slot.email);
+        const eligible = [];
+        for (const candidate of candidates) {
+            if (options.mode === 'auto' && this.warmupHistory.isWeeklyCoolingDown(accountKey, candidate.bucket.id, candidate.cycleId, now)) {
+                items.push({ accountId, accountLabel, group: candidate.group, bucketId: candidate.bucket.id, status: 'skipped', reason: 'cooldown' });
+                continue;
+            }
+            if (options.mode === 'manual-all' && options.force !== true && this.warmupHistory.isManualCoolingDown(accountKey, candidate.group, now)) {
+                items.push({ accountId, accountLabel, group: candidate.group, bucketId: candidate.bucket.id, status: 'skipped', reason: 'cooldown' });
+                continue;
+            }
+            eligible.push(candidate);
+        }
+        if (eligible.length === 0)
+            return { items, warmedAny: false };
+        if (this.host.warmupPing === undefined) {
+            try {
+                await this.ensureWarmupInventory(slot);
+            }
+            catch (error) {
+                if (error instanceof VerificationRequiredError) {
+                    slot.verification = { message: error.message, url: error.verificationUrl, at: Date.now() };
+                    for (const candidate of eligible) {
+                        items.push({ accountId, accountLabel, group: candidate.group, bucketId: candidate.bucket.id, status: 'failed', reason: 'verification-required', error: error.message });
+                    }
+                    return { items, warmedAny: false };
+                }
+                if (error instanceof AuthRejectedError) {
+                    const catalogChanged = this.clearSlotAuthState(slot);
+                    slot.relogin = { message: error.message, at: Date.now(), notSignedIn: true };
+                    this.emailRefreshAt = 0;
+                    if (catalogChanged)
+                        this.notifyModelsChanged();
+                    for (const candidate of eligible) {
+                        items.push({ accountId, accountLabel, group: candidate.group, bucketId: candidate.bucket.id, status: 'failed', reason: 'relogin-required', error: error.message });
+                    }
+                    return { items, warmedAny: false };
+                }
+                // Inventory discovery can fail transiently while cached models still allow picking a target.
+            }
+        }
+        if (this.disposed || this.slots.get(accountId) !== slot)
+            return { items, warmedAny: false };
+        const pinger = this.host.warmupPing ?? sendCloudCodeWarmupPing;
+        let warmedAny = false;
+        for (let i = 0; i < eligible.length; i += 1) {
+            if (this.disposed || this.slots.get(accountId) !== slot)
+                break;
+            const candidate = eligible[i];
+            const model = pickWarmupModelForGroup(candidate.group, slot.rawModelIds ?? [], {
+                catalogModels: slot.availableModels?.map(m => m.id),
+                effortsByModel: slot.effortsByModel,
+                disabledModels: slot.disabledModels,
+            });
+            if (model === undefined) {
+                items.push({
+                    accountId,
+                    accountLabel,
+                    group: candidate.group,
+                    bucketId: candidate.bucket.id,
+                    status: 'skipped',
+                    reason: 'no-entitled-model',
+                });
+                continue;
+            }
+            if (i > 0 && options.stepDelayMs > 0) {
+                const extra = options.jitterMs > 0 ? Math.floor(Math.random() * options.jitterMs) : 0;
+                await this.sleepWarmup(options.stepDelayMs + extra);
+                if (this.disposed)
+                    break;
+            }
+            try {
+                const res = await pinger({
+                    layout: slot.layout,
+                    model,
+                    ...(slot.projectId !== undefined ? { projectId: slot.projectId } : {}),
+                    ...(slot.consumerTrack !== undefined ? { consumerTrack: slot.consumerTrack } : {}),
+                    binary: this.binary,
+                    version: this.contextProbe.current?.version,
+                    env: accountEnv(slot.layout),
+                    runCommand: this.host.runCommand,
+                    unhealthyHosts: this.warmupUnhealthyHosts,
+                    ...(this.host.cloudCodeTransport !== undefined ? { transport: this.host.cloudCodeTransport } : {}),
+                });
+                if (res.ok) {
+                    warmedAny = true;
+                    const ts = Date.now();
+                    if (options.mode === 'auto') {
+                        this.warmupHistory.recordWeeklySuccess(accountKey, candidate.bucket.id, candidate.cycleId, accountId, ts);
+                    }
+                    else {
+                        this.warmupHistory.recordManualSuccess(accountKey, candidate.group, candidate.bucket.id, candidate.cycleId, accountId, ts);
+                    }
+                    items.push({
+                        accountId,
+                        accountLabel,
+                        group: candidate.group,
+                        bucketId: candidate.bucket.id,
+                        model,
+                        status: 'warmed',
+                        durationMs: res.durationMs,
+                    });
+                    this.host.log.info(`antigravity-acp: weekly warmup started ${candidate.group} (${candidate.bucket.id}) on "${accountId}" via ${model} (${String(res.durationMs)}ms)`);
+                }
+                else {
+                    if (options.mode === 'auto') {
+                        this.warmupHistory.recordWeeklyFailure(accountKey, candidate.bucket.id, candidate.cycleId, Date.now());
+                    }
+                    items.push({
+                        accountId,
+                        accountLabel,
+                        group: candidate.group,
+                        bucketId: candidate.bucket.id,
+                        model,
+                        status: 'failed',
+                        reason: res.retired ? 'retired' : (res.forbidden ? 'forbidden' : 'upstream-error'),
+                        durationMs: res.durationMs,
+                        ...(res.error !== undefined ? { error: res.error } : {}),
+                    });
+                    this.host.log.warn(`antigravity-acp: weekly warmup failed for ${candidate.group} (${candidate.bucket.id}) on "${accountId}" via ${model}: ${res.error ?? `HTTP ${String(res.status)}`}`);
+                }
+            }
+            catch (error) {
+                if (error instanceof VerificationRequiredError) {
+                    slot.verification = { message: error.message, url: error.verificationUrl, at: Date.now() };
+                    items.push({
+                        accountId,
+                        accountLabel,
+                        group: candidate.group,
+                        bucketId: candidate.bucket.id,
+                        model,
+                        status: 'failed',
+                        reason: 'verification-required',
+                        error: error.message,
+                    });
+                    this.host.log.warn(`antigravity-acp: weekly warmup paused "${accountId}" (verification required): ${error.message}`);
+                    break;
+                }
+                if (error instanceof AuthRejectedError) {
+                    const catalogChanged = this.clearSlotAuthState(slot);
+                    slot.relogin = { message: error.message, at: Date.now(), notSignedIn: true };
+                    this.emailRefreshAt = 0;
+                    if (catalogChanged)
+                        this.notifyModelsChanged();
+                    items.push({
+                        accountId,
+                        accountLabel,
+                        group: candidate.group,
+                        bucketId: candidate.bucket.id,
+                        model,
+                        status: 'failed',
+                        reason: 'relogin-required',
+                        error: error.message,
+                    });
+                    break;
+                }
+                if (options.mode === 'auto') {
+                    this.warmupHistory.recordWeeklyFailure(accountKey, candidate.bucket.id, candidate.cycleId, Date.now());
+                }
+                const message = error instanceof Error ? error.message : String(error);
+                items.push({
+                    accountId,
+                    accountLabel,
+                    group: candidate.group,
+                    bucketId: candidate.bucket.id,
+                    model,
+                    status: 'failed',
+                    reason: 'error',
+                    error: message,
+                });
+                this.host.log.warn(`antigravity-acp: weekly warmup errored for ${candidate.group} on "${accountId}": ${message}`);
+            }
+        }
+        if (warmedAny && !this.disposed) {
+            if (options.postRefreshDelayMs > 0)
+                await this.sleepWarmup(options.postRefreshDelayMs);
+            if (!this.disposed && this.slots.get(accountId) === slot) {
+                await this.quotaForInternal(accountId, true, { skipAutoWarmup: true }).catch(() => undefined);
+            }
+        }
+        return { items, warmedAny };
+    }
+    summarizeWarmup(mode, items) {
+        let warmed = 0;
+        let skipped = 0;
+        let failed = 0;
+        for (const item of items) {
+            if (item.status === 'warmed')
+                warmed += 1;
+            else if (item.status === 'failed')
+                failed += 1;
+            else
+                skipped += 1;
+        }
+        const summary = {
+            triggeredAt: new Date().toISOString(),
+            mode,
+            warmed,
+            skipped,
+            failed,
+            items,
+        };
+        if (mode !== 'auto' || warmed > 0 || failed > 0) {
+            this.lastQuotaWarmup = summary;
+        }
+        return summary;
+    }
+    scheduleAutoWeeklyWarmup() {
+        if (this.disposed || !this.weeklyWarmup() || this.autoWarmupInFlight !== undefined)
+            return;
+        const task = this.runAutoWeeklyWarmup().finally(() => {
+            if (this.autoWarmupInFlight === task)
+                this.autoWarmupInFlight = undefined;
+            this.quotaWarmupTasks.delete(task);
+        });
+        this.autoWarmupInFlight = task;
+        this.quotaWarmupTasks.add(task);
+    }
+    scheduleAccountWeeklyWarmup(accountId) {
+        if (this.disposed || !this.weeklyWarmup())
+            return;
+        if (this.autoWarmupInFlight !== undefined || this.accountAutoWarmupInFlight.has(accountId))
+            return;
+        const slot = this.slots.get(accountId);
+        if (!this.isSlotWarmupEligible(slot))
+            return;
+        this.accountAutoWarmupInFlight.add(accountId);
+        const task = this.warmAccountWeeklyBuckets(slot, {
+            mode: 'auto',
+            groups: this.weeklyWarmupGroups(),
+            stepDelayMs: this.host.warmupStepDelayMs ?? AUTO_WARMUP_STEP_DELAY_MS,
+            jitterMs: this.host.warmupStepDelayMs !== undefined ? 0 : AUTO_WARMUP_STEP_JITTER_MS,
+            postRefreshDelayMs: this.host.warmupPostRefreshDelayMs ?? WARMUP_POST_REFRESH_DELAY_MS,
+        }).then(({ items }) => {
+            if (items.some(item => item.status === 'warmed' || item.status === 'failed')) {
+                this.summarizeWarmup('auto', items);
+            }
+        }, () => undefined).finally(() => {
+            this.accountAutoWarmupInFlight.delete(accountId);
+            this.quotaWarmupTasks.delete(task);
+        });
+        this.quotaWarmupTasks.add(task);
+    }
+    /**
+     * Automatic 7-day weekly reset warmup scan across every eligible account in the pool.
+     * Executes strictly serially across accounts and buckets with pacing to avoid bursts.
+     */
+    async runAutoWeeklyWarmup() {
+        if (this.disposed || !this.weeklyWarmup()) {
+            return { triggeredAt: new Date().toISOString(), mode: 'auto', warmed: 0, skipped: 0, failed: 0, items: [] };
+        }
+        await this.refreshAccountEmails({ force: false });
+        if (this.disposed) {
+            return { triggeredAt: new Date().toISOString(), mode: 'auto', warmed: 0, skipped: 0, failed: 0, items: [] };
+        }
+        const groups = this.weeklyWarmupGroups();
+        const stepDelayMs = this.host.warmupStepDelayMs ?? AUTO_WARMUP_STEP_DELAY_MS;
+        const jitterMs = this.host.warmupStepDelayMs !== undefined ? 0 : AUTO_WARMUP_STEP_JITTER_MS;
+        const postRefreshDelayMs = this.host.warmupPostRefreshDelayMs ?? WARMUP_POST_REFRESH_DELAY_MS;
+        const eligibleSlots = [...this.slots.values()].filter(slot => this.isSlotWarmupEligible(slot));
+        const allItems = [];
+        for (let i = 0; i < eligibleSlots.length; i += 1) {
+            if (this.disposed || !this.weeklyWarmup())
+                break;
+            const slot = eligibleSlots[i];
+            const { items, warmedAny } = await this.warmAccountWeeklyBuckets(slot, {
+                mode: 'auto',
+                groups,
+                stepDelayMs,
+                jitterMs,
+                postRefreshDelayMs,
+            });
+            allItems.push(...items);
+            if (warmedAny && i + 1 < eligibleSlots.length && stepDelayMs > 0) {
+                const extra = jitterMs > 0 ? Math.floor(Math.random() * jitterMs) : 0;
+                await this.sleepWarmup(stepDelayMs + extra);
+            }
+        }
+        this.warmupHistory.prune();
+        return this.summarizeWarmup('auto', allItems);
+    }
+    /**
+     * Manually trigger 7-day weekly quota warmup for one account (bypasses the
+     * 4-hour manual cooldown) or all eligible accounts in the pool (bounded
+     * concurrency, respects 4-hour manual cooldown unless `force: true`).
+     * @param request - optional account id, group subset, and force flag.
+     * @returns aggregated warmup summary.
+     */
+    async quotaWarmup(request = {}) {
+        const groups = request.groups !== undefined && request.groups.length > 0
+            ? request.groups
+            : this.weeklyWarmupGroups();
+        const stepDelayMs = this.host.warmupStepDelayMs ?? MANUAL_WARMUP_BUCKET_DELAY_MS;
+        const postRefreshDelayMs = this.host.warmupPostRefreshDelayMs ?? WARMUP_POST_REFRESH_DELAY_MS;
+        if (request.accountId !== undefined) {
+            const slot = this.slotFor(request.accountId);
+            this.manualWarmupCount += 1;
+            const task = this.warmAccountWeeklyBuckets(slot, {
+                mode: 'manual-account',
+                groups,
+                force: true,
+                stepDelayMs,
+                jitterMs: 0,
+                postRefreshDelayMs,
+            }).finally(() => {
+                this.manualWarmupCount = Math.max(0, this.manualWarmupCount - 1);
+                this.quotaWarmupTasks.delete(task);
+            });
+            this.quotaWarmupTasks.add(task);
+            const { items } = await task;
+            return this.summarizeWarmup('manual-account', items);
+        }
+        this.manualWarmupCount += 1;
+        const runAll = async () => {
+            await this.refreshAccountEmails({ force: false });
+            if (this.disposed) {
+                return { triggeredAt: new Date().toISOString(), mode: 'manual-all', warmed: 0, skipped: 0, failed: 0, items: [] };
+            }
+            const candidates = [...this.slots.values()].filter(slot => this.isSlotWarmupEligible(slot));
+            const resultsByIndex = Array.from({ length: candidates.length }, () => []);
+            const concurrency = Math.min(MANUAL_WARMUP_ACCOUNT_CONCURRENCY, Math.max(1, candidates.length));
+            let cursor = 0;
+            const worker = async () => {
+                for (;;) {
+                    if (this.disposed)
+                        return;
+                    const index = cursor++;
+                    const slot = candidates[index];
+                    if (slot === undefined)
+                        return;
+                    const { items } = await this.warmAccountWeeklyBuckets(slot, {
+                        mode: 'manual-all',
+                        groups,
+                        force: request.force === true,
+                        stepDelayMs,
+                        jitterMs: 0,
+                        postRefreshDelayMs,
+                    });
+                    resultsByIndex[index] = items;
+                }
+            };
+            if (candidates.length > 0) {
+                await Promise.all(Array.from({ length: concurrency }, () => worker()));
+            }
+            return this.summarizeWarmup('manual-all', resultsByIndex.flat());
+        };
+        const task = runAll().finally(() => {
+            this.manualWarmupCount = Math.max(0, this.manualWarmupCount - 1);
+            this.quotaWarmupTasks.delete(task);
+        });
+        this.quotaWarmupTasks.add(task);
+        return task;
     }
     /**
      * Prepare an account sandbox and start an interactive sign-in.

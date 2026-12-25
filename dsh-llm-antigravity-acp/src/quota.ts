@@ -174,6 +174,12 @@ export interface QuotaSnapshot {
   subscriptionName?: string
   /** Active ACP models actually entitled on this account. */
   availableModels?: CatalogModel[]
+  /** Active raw upstream model ids discovered from `fetchAvailableModels`. */
+  rawModelIds?: string[]
+  /** Upstream Cloud Code project id discovered from `loadCodeAssist`. */
+  projectId?: string
+  /** Whether this account uses the consumer Cloud Code track (`aicode-consumers`). */
+  consumerTrack?: boolean
   /** Per-model offered efforts discovered from upstream. */
   effortsByModel?: Record<string, Effort[]>
   /** Per-model context window ceiling discovered from upstream. */
@@ -507,7 +513,10 @@ export class QuotaReader {
             groups: inspected.groups,
             subscriptionTier: inspected.subscriptionTier,
             ...(inspected.subscriptionName !== undefined ? { subscriptionName: inspected.subscriptionName } : {}),
+            ...(inspected.projectId !== undefined ? { projectId: inspected.projectId } : {}),
+            ...(inspected.consumerTrack !== undefined ? { consumerTrack: inspected.consumerTrack } : {}),
             availableModels: inspected.models,
+            ...(inspected.rawModelIds !== undefined ? { rawModelIds: inspected.rawModelIds } : {}),
             effortsByModel: inspected.effortsByModel,
             maxTokensByModel: inspected.maxTokensByModel,
             disabledModels: inspected.disabledModels,

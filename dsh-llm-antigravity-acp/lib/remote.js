@@ -6,7 +6,7 @@
  */
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { isDefaultSystemLabel } from "./accounts.js";
-import { asDegradeAction, asEffort, asEngineMode, asQuotaSource, asQuotaSwitchThreshold } from "./config.js";
+import { asDegradeAction, asEffort, asEngineMode, asQuotaSource, asQuotaSwitchThreshold, asWeeklyWarmupGroups } from "./config.js";
 /** Package name used for Typert descriptor identities. */
 export const PACKAGE_NAME = 'dsh-llm-antigravity-acp';
 /** Cordis service key and wire namespace. */
@@ -37,6 +37,37 @@ function parseQuotaRequest(value) {
         ...typeof model === 'string' ? { model: model.trim() } : {},
         ...typeof sessionId === 'string' ? { sessionId: sessionId.trim() } : {},
     };
+}
+/**
+ * Validate one manual 7-day weekly quota warmup request.
+ * @param value - raw wire payload.
+ * @returns parsed request, or undefined when omitted.
+ */
+export function parseQuotaWarmupRequest(value) {
+    if (value === undefined || value === null)
+        return undefined;
+    if (typeof value !== 'object' || Array.isArray(value))
+        throw new TypeError('Invalid antigravity quotaWarmup request');
+    const record = value;
+    const out = {};
+    if (record.accountId !== undefined) {
+        if (typeof record.accountId !== 'string' || record.accountId.trim().length === 0) {
+            throw new TypeError('Invalid antigravity quotaWarmup request.accountId');
+        }
+        out.accountId = record.accountId.trim();
+    }
+    if (record.groups !== undefined) {
+        const groups = asWeeklyWarmupGroups(record.groups);
+        if (groups === undefined)
+            throw new TypeError('Invalid antigravity quotaWarmup request.groups');
+        out.groups = groups;
+    }
+    if (record.force !== undefined) {
+        if (typeof record.force !== 'boolean')
+            throw new TypeError('Invalid antigravity quotaWarmup request.force');
+        out.force = record.force;
+    }
+    return out;
 }
 function parseAccountId(value, label) {
     if (typeof value !== 'string' || value.trim().length === 0)
@@ -247,6 +278,17 @@ export function parseConfigureRequest(value) {
             throw new TypeError('Invalid antigravity quotaSwitchThreshold');
         out.quotaSwitchThreshold = threshold;
     }
+    if (record.weeklyWarmup !== undefined) {
+        if (typeof record.weeklyWarmup !== 'boolean')
+            throw new TypeError('Invalid antigravity weeklyWarmup');
+        out.weeklyWarmup = record.weeklyWarmup;
+    }
+    if (record.weeklyWarmupGroups !== undefined) {
+        const groups = asWeeklyWarmupGroups(record.weeklyWarmupGroups);
+        if (groups === undefined)
+            throw new TypeError('Invalid antigravity weeklyWarmupGroups');
+        out.weeklyWarmupGroups = groups;
+    }
     if (record.visibleModels !== undefined)
         out.visibleModels = parseVisibleModels(record.visibleModels, 'Invalid antigravity configure request.visibleModels');
     return out;
@@ -302,6 +344,8 @@ function codec(typeSymbol, parse) {
 const statusCodec = codec(`${PACKAGE_NAME}#Status`, parseObject('antigravity status'));
 const quotaCodec = codec(`${PACKAGE_NAME}#Quota`, parseObject('antigravity quota'));
 const requestCodec = codec(`${PACKAGE_NAME}#QuotaRequest`, parseQuotaRequest);
+const quotaWarmupRequestCodec = codec(`${PACKAGE_NAME}#QuotaWarmupRequest`, parseQuotaWarmupRequest);
+const quotaWarmupResultCodec = codec(`${PACKAGE_NAME}#QuotaWarmupResult`, parseObject('antigravity quota warmup result'));
 const configureCodec = codec(`${PACKAGE_NAME}#ConfigureRequest`, parseConfigureRequest);
 const accountsCodec = codec(`${PACKAGE_NAME}#Accounts`, parseArray('antigravity accounts'));
 const loginCodec = codec(`${PACKAGE_NAME}#LoginRequest`, parseLoginRequest);
@@ -336,6 +380,15 @@ export const INVOCATIONS = [
         invocation: { kind: 'direct' },
         parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: requestCodec }],
         result: statusCodec,
+    },
+    {
+        id: `${PACKAGE_NAME}#${SERVICE_NAME}/quotaWarmup`,
+        service: SERVICE_NAME,
+        namespace: SERVICE_NAME,
+        method: 'quotaWarmup',
+        invocation: { kind: 'direct' },
+        parameters: [{ name: 'request', wire: 'request', source: 'json', acceptsUndefined: true, codec: quotaWarmupRequestCodec }],
+        result: quotaWarmupResultCodec,
     },
     {
         id: `${PACKAGE_NAME}#${SERVICE_NAME}/configure`,
@@ -427,6 +480,14 @@ export class AntigravityRemote extends TypertRemoteService {
             // The failure is reported through the returned status.
         }
         return this.options.runtime.status();
+    }
+    /**
+     * Manually trigger 7-day weekly quota warmup for one account or all eligible accounts.
+     * @param request - optional account id, group subset, and force flag.
+     * @returns aggregated warmup summary.
+     */
+    quotaWarmup(request) {
+        return this.options.runtime.quotaWarmup(parseQuotaWarmupRequest(request));
     }
     /**
      * Apply live settings and persist them into the profile settings when writable.

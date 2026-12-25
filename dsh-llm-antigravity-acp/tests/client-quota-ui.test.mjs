@@ -3064,3 +3064,128 @@ test('client resolves both DSH 0.4 colon key (remote:antigravityAcp) and legacy 
   assert.equal(quotaFallbackUsed, true)
   assert.equal(partialQuota.status, 'ok')
 })
+
+test('SettingsCard and AccountsPanel render weekly warmup toggle, group pills, Timer idle badge, and manual warmup actions', async () => {
+  const patches = []
+  const warmupCalls = []
+  let state = {
+    state: 'ready',
+    version: '1.6.3',
+    contextWindow: 512_000,
+    configuredContextWindow: 0,
+    contextSource: 'official',
+    defaultEffort: 'high',
+    longDecodeContinuations: 3,
+    degradeAction: 'truncation',
+    engineMode: 'native',
+    promptCloak: true,
+    quotaSource: 'cli',
+    quotaSwitchThreshold: 5,
+    weeklyWarmup: false,
+    weeklyWarmupGroups: ['gemini', 'argon', 'claude'],
+    quotaWarmupRunning: false,
+    models: [{ id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash' }],
+    availableModels: [{ id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', enabled: true }],
+    visibleModels: [],
+    efforts: ['low', 'high'],
+    liveSessions: 0,
+    activeTurns: 0,
+    accounts: [
+      {
+        id: 'acc-1',
+        label: 'Primary',
+        system: false,
+        enabled: true,
+        home: '',
+        env: {},
+        homeDir: '/tmp/acc-1/home',
+        geminiDir: '/tmp/acc-1/gemini',
+        state: 'idle',
+        cooldowns: [],
+        sessions: 0,
+        email: 'primary@example.com',
+        weeklyWarmupPending: ['claude'],
+        contextWindow: 0,
+        visibleModels: [],
+        priority: 1,
+        weight: 1,
+        proxyUrl: '',
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      },
+    ],
+  }
+  const env = loadClientPlugin({
+    language: 'zh-CN',
+    remoteServiceKey: 'remote:antigravityAcp',
+    remoteService: {
+      status: async () => JSON.parse(JSON.stringify(state)),
+      accounts: async () => JSON.parse(JSON.stringify(state.accounts)),
+      quota: async () => ({ status: 'ok', updatedAt: new Date(FIXED_NOW).toISOString(), groups: [] }),
+      configure: async (patch) => {
+        patches.push(patch)
+        state = { ...state, ...patch }
+        return JSON.parse(JSON.stringify(state))
+      },
+      quotaWarmup: async (req) => {
+        warmupCalls.push(req)
+        state = {
+          ...state,
+          accounts: state.accounts.map((a) => ({ ...a, weeklyWarmupPending: undefined })),
+          lastQuotaWarmup: { triggeredAt: new Date(FIXED_NOW).toISOString(), mode: req?.accountId ? 'manual-account' : 'manual-all', warmed: 1, skipped: 0, failed: 0, items: [] },
+        }
+        return state.lastQuotaWarmup
+      },
+    },
+  })
+  const slot = env.registered.get('settings.section')
+  const view = env.mount(slot.Component, slot.meta.inject())
+  await flush()
+
+  // Weekly warmup row renders with default Off; group pills hidden until enabled
+  const rowBtn = findOne(view.tree, (n) => n.tag === 'button' && n.props?.['data-interactive'] === 'true' && /7天周配额预热/.test(textOf(n)))
+  assert.ok(rowBtn, 'weekly warmup choice row renders')
+  assert.match(textOf(rowBtn), /关闭/)
+  assert.equal(findOne(view.tree, (n) => n.props?.['data-agy-warmup-groups'] === 'true'), null)
+
+  // Account card shows Timer idle badge ("待预热") and per-account Warmup button ("预热")
+  assert.ok(findOne(view.tree, (n) => n.props?.['data-agy-warmup-pending'] === 'claude'))
+  const accWarmBtn = findOne(view.tree, (n) => n.props?.['data-agy-action'] === 'warmup-account')
+  assert.ok(accWarmBtn)
+
+  // Expand weekly warmup choice row and turn On
+  rowBtn.props.onClick()
+  await flush()
+  const onOption = findOne(view.tree, (n) => n.tag === 'button' && n.props?.className?.includes('dsh-agy-option') && /开启/.test(textOf(n)))
+  assert.ok(onOption)
+  onOption.props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(patches[0])), { weeklyWarmup: true })
+
+  // Group pills now appear; unchecking argon updates weeklyWarmupGroups
+  const argonPill = findOne(view.tree, (n) => n.props?.['data-agy-warmup-group'] === 'argon')
+  assert.ok(argonPill)
+  assert.equal(argonPill.props['aria-pressed'], true)
+  argonPill.props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(patches[1])), { weeklyWarmupGroups: ['gemini', 'claude'] })
+
+  // Pool-wide Warmup all -> inline confirm -> Confirm warmup calls quotaWarmup({})
+  const warmupAllBtn = findOne(view.tree, (n) => n.props?.['data-agy-action'] === 'warmup-all')
+  assert.ok(warmupAllBtn)
+  warmupAllBtn.props.onClick()
+  await flush()
+  const confirmBtn = findOne(view.tree, (n) => n.props?.['data-agy-action'] === 'confirm-warmup-all')
+  assert.ok(confirmBtn, 'inline confirmation bar renders before triggering pool-wide warmup')
+  confirmBtn.props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(warmupCalls[0])), {})
+  assert.match(textOf(findOne(view.tree, (n) => n.props?.['data-agy-warmup-banner'])), /已预热 1 个周配额组/)
+  assert.equal(findOne(view.tree, (n) => n.props?.['data-agy-warmup-pending']), null, 'pending badge clears after status refresh')
+
+  // Single-account warmup button calls quotaWarmup({ accountId: 'acc-1' })
+  findOne(view.tree, (n) => n.props?.['data-agy-action'] === 'warmup-account').props.onClick()
+  await flush()
+  assert.deepEqual(JSON.parse(JSON.stringify(warmupCalls[1])), { accountId: 'acc-1' })
+
+  view.unmount()
+})

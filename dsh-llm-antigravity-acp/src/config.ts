@@ -86,6 +86,13 @@ export type QuotaSource = typeof QUOTA_SOURCES[number]
 /** Default proactive rotation threshold, in percent of remaining quota. */
 export const DEFAULT_QUOTA_SWITCH_THRESHOLD = 5
 
+/** Quota groups eligible for automatic and manual 7-day weekly quota warmup. */
+export const WEEKLY_WARMUP_GROUPS = ['gemini', 'argon', 'claude'] as const
+/** One weekly warmup quota group. */
+export type WeeklyWarmupGroup = typeof WEEKLY_WARMUP_GROUPS[number]
+/** Default quota groups included in 7-day weekly warmup. */
+export const DEFAULT_WEEKLY_WARMUP_GROUPS: readonly WeeklyWarmupGroup[] = ['gemini', 'argon', 'claude']
+
 /** Validated plugin configuration. */
 export interface Config {
   /** Provider route id shown in the model picker. */
@@ -156,6 +163,10 @@ export interface Config {
   quotaSource: Volatile<QuotaSource>
   /** Proactive account rotation threshold in percent `0..50`; `0` switches only on hard 0% exhaustion or quota error. */
   quotaSwitchThreshold: Volatile<number>
+  /** Automatically send one tiny ping when a 7-day weekly bucket is 100% full with an unstarted or elapsed reset timer. */
+  weeklyWarmup: Volatile<boolean>
+  /** Quota groups monitored by automatic 7-day weekly warmup (`gemini`, `argon`, `claude`). */
+  weeklyWarmupGroups: Volatile<WeeklyWarmupGroup[]>
   /**
    * Mirror `agy` native built-in tools and background-subagent quiet waits as
    * independent DSH steps via the scoped `agy_native` tool in `native` mode.
@@ -215,6 +226,8 @@ export const Config: z<Config> = z.object({
   promptCloak: maybeVolatile(z.boolean().default(true)),
   quotaSource: maybeVolatile(z.union(QUOTA_SOURCES).default('cli')),
   quotaSwitchThreshold: maybeVolatile(z.number().step(1).min(0).max(50).default(DEFAULT_QUOTA_SWITCH_THRESHOLD)),
+  weeklyWarmup: maybeVolatile(z.boolean().default(false)),
+  weeklyWarmupGroups: maybeVolatile(z.array(z.union(WEEKLY_WARMUP_GROUPS)).default([...DEFAULT_WEEKLY_WARMUP_GROUPS])),
   mirrorNativeSteps: maybeVolatile(z.boolean().default(true)),
   // The published schemastery declarations type `.volatile()` fields as plain values.
 }) as unknown as z<Config>
@@ -274,4 +287,20 @@ export function asQuotaSource(value: unknown): QuotaSource | undefined {
  */
 export function asQuotaSwitchThreshold(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 50 ? value : undefined
+}
+
+/**
+ * Normalize a weekly warmup group list: valid, deduplicated, and non-empty.
+ * @param value - candidate group array.
+ * @returns normalized groups, or undefined when invalid or empty.
+ */
+export function asWeeklyWarmupGroups(value: unknown): WeeklyWarmupGroup[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: WeeklyWarmupGroup[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !(WEEKLY_WARMUP_GROUPS as readonly string[]).includes(entry)) return undefined
+    const group = entry as WeeklyWarmupGroup
+    if (!out.includes(group)) out.push(group)
+  }
+  return out.length > 0 ? out : undefined
 }
