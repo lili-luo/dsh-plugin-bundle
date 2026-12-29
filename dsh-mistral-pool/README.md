@@ -2,6 +2,8 @@
 
 Mistral Vibe 自包含 DSH 一级供应商与多 Key 池插件：安装即自动注册 `Mistral Vibe`（`mistral-vibe`）渠道与模型目录，内置 **ACP（官方 `vibe-acp`）** 与 **直连（HTTP API）** 双路由一键切换及自适应密钥/代理绑定，**无需在「设置 → 模型」手填 API 密钥或代理地址，也无需手改 `cordis.patch.yml`**。
 
+**0.5.5**：支持 DSH `0.4.0-rc.1` 起的 0.4 系列（补全 DSH 0.4 图片附件读取参数 `maxImageBytes` / `imageTargetBytes`），保留原有 0.2 / 0.3 兼容范围。
+
 ## 为什么需要双模式
 
 从 **2026-12-01** 起，非 Mistral 官方产品直连 `api.mistral.ai` 时，即使使用 Vibe key 也会统一扣减每月 \$30 的普通 API 额度；只有通过 Mistral 官方产品（包括 `vibe-acp`）的调用继续扣减 \$300 Vibe 额度。

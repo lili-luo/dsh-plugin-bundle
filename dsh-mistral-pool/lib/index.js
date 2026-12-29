@@ -2026,6 +2026,8 @@ export function apply(ctx, config = {}) {
       const image = await att.readImageRequest(ref, {
         width: ref.width,
         height: ref.height,
+        maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
+        imageTargetBytes: REQUEST_IMAGE_MAX_BYTES,
         maxBytes: REQUEST_IMAGE_MAX_BYTES,
       })
       return { data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType }
@@ -2553,6 +2555,8 @@ export function apply(ctx, config = {}) {
             const image = await att.readImageRequest(ref, {
               width: ref.width,
               height: ref.height,
+              maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
+              imageTargetBytes: REQUEST_IMAGE_MAX_BYTES,
               maxBytes: REQUEST_IMAGE_MAX_BYTES,
             })
             return { data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType }

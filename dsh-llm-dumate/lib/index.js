@@ -133,6 +133,8 @@ export function apply(ctx, config) {
             return;
         const definition = {
             name: 'dumate_login',
+            environment: 'independent',
+            host: 'independent',
             description: 'Open a Chrome window on the Baidu account login page and, after the user signs in, '
                 + 'store that session for the DuMate provider. No DuMate desktop app is required. '
                 + 'The saved cookie is not returned.',

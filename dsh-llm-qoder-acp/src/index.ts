@@ -44,6 +44,8 @@ interface ToolRegistry {
 
 interface CheckinToolDefinition {
   name: string
+  environment?: 'independent'
+  host?: 'independent'
   description: string
   parameters: Record<string, unknown>
   output: {
@@ -252,6 +254,8 @@ export function apply(ctx: Context, config: Config): void {
   const checkinTools: CheckinToolDefinition[] = [
     {
       name: `${toolPrefix}_checkin_status`,
+      environment: 'independent',
+      host: 'independent',
       description:
         `Read-only daily Qoder credit check-in state for ${profile.displayName}: schedule, window, next run, and per-account `
         + 'credential/device presence and last result. Check-in uses an undocumented community API (未公开社区 API), not an official public Qoder API; '
@@ -265,6 +269,8 @@ export function apply(ctx: Context, config: Config): void {
     },
     {
       name: `${toolPrefix}_checkin`,
+      environment: 'independent',
+      host: 'independent',
       description:
         `Run the daily Qoder credit check-in now for every configured account of ${profile.displayName}, or only "accountId". `
         + 'This calls an undocumented community API (未公开社区 API) with the data configured in Settings: an access token, a personal token, '

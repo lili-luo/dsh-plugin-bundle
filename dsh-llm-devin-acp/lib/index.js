@@ -174,7 +174,13 @@ export function apply(ctx, config) {
             if (store === undefined)
                 return undefined;
             const ref = block.attachment;
-            const image = await store.readImageRequest(block.attachment, { width: ref.width, height: ref.height, maxBytes: REQUEST_IMAGE_MAX_BYTES });
+            const image = await store.readImageRequest(block.attachment, {
+                width: ref.width,
+                height: ref.height,
+                maxImageBytes: REQUEST_IMAGE_MAX_BYTES,
+                imageTargetBytes: REQUEST_IMAGE_MAX_BYTES,
+                maxBytes: REQUEST_IMAGE_MAX_BYTES,
+            });
             return { data: Buffer.from(image.data).toString('base64'), mimeType: image.mediaType };
         },
         log: {

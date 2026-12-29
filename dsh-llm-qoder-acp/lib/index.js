@@ -221,6 +221,8 @@ export function apply(ctx, config) {
     const checkinTools = [
         {
             name: `${toolPrefix}_checkin_status`,
+            environment: 'independent',
+            host: 'independent',
             description: `Read-only daily Qoder credit check-in state for ${profile.displayName}: schedule, window, next run, and per-account `
                 + 'credential/device presence and last result. Check-in uses an undocumented community API (未公开社区 API), not an official public Qoder API; '
                 + 'tokens and device headers stay server-side.',
@@ -233,6 +235,8 @@ export function apply(ctx, config) {
         },
         {
             name: `${toolPrefix}_checkin`,
+            environment: 'independent',
+            host: 'independent',
             description: `Run the daily Qoder credit check-in now for every configured account of ${profile.displayName}, or only "accountId". `
                 + 'This calls an undocumented community API (未公开社区 API) with the data configured in Settings: an access token, a personal token, '
                 + 'or browser device headers. It never changes the automatic check-in toggle and may be subject to Qoder risk control.',

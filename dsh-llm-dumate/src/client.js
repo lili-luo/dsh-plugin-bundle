@@ -147,7 +147,9 @@ window.__ModuleLoader__.load({
         const deadline = Date.now() + 20_000
         for (;;) {
           if (isStopped()) throw new Error('DuMate client disposed')
-          const service = scope.get(`remote.${SERVICE}`)
+          const colon = scope.get(`remote:${SERVICE}`)
+          const legacy = scope.get(`remote.${SERVICE}`)
+          const service = colon && typeof colon[method] === 'function' ? colon : (legacy ?? colon)
           if (service && typeof service[method] === 'function') return unwrap(await service[method](...args))
           if (service) throw notReady()
           if (Date.now() >= deadline) throw notReady()

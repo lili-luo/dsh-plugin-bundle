@@ -753,7 +753,8 @@ window.__ModuleLoader__.load({
         const deadline = Date.now() + 20_000
         for (;;) {
           if (isStopped()) throw new Error('Devin client disposed')
-          const service = scope.get(`remote.${SERVICE}`)
+          const colon = scope.get(`remote:${SERVICE}`)
+          const service = colon && typeof colon[method] === 'function' ? colon : scope.get(`remote.${SERVICE}`)
           if (service && typeof service[method] === 'function') return unwrap(await service[method](...args))
           if (Date.now() >= deadline) throw new Error(t('Devin service is not ready', 'Devin 服务尚未就绪'))
           await new Promise((resolve) => setTimeout(resolve, 400))
