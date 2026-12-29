@@ -315,6 +315,19 @@
       },
       "versions": [
         {
+          "version": "0.3.3",
+          "publishTimestamp": 1798534790,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "cb2bf620ef9e72ea3bc2efef38a85f42180d1383",
+            "path": "dsh-llm-devin-acp"
+          }
+        },
+        {
           "version": "0.3.2",
           "publishTimestamp": 1797596900,
           "engines": {
@@ -387,6 +400,19 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.2.3",
+          "publishTimestamp": 1798534790,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "cb2bf620ef9e72ea3bc2efef38a85f42180d1383",
+            "path": "dsh-llm-dumate"
+          }
+        },
         {
           "version": "0.2.2",
           "publishTimestamp": 1797596900,
@@ -463,6 +489,19 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.5.5",
+          "publishTimestamp": 1798534790,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "cb2bf620ef9e72ea3bc2efef38a85f42180d1383",
+            "path": "dsh-mistral-pool"
+          }
+        },
         {
           "version": "0.5.4",
           "publishTimestamp": 1797615161,
@@ -553,6 +592,19 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.1.7",
+          "publishTimestamp": 1798534790,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "cb2bf620ef9e72ea3bc2efef38a85f42180d1383",
+            "path": "dsh-llm-qoder-acp"
+          }
+        },
         {
           "version": "0.1.6",
           "publishTimestamp": 1798134297,
