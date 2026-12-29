@@ -38,15 +38,24 @@ function replaceOnce(text, pattern, value) {
   return text.replace(pattern, value)
 }
 
+function replaceEvery(text, pattern, value) {
+  assert.ok([...text.matchAll(pattern)].length > 0, `Expected at least one match for ${pattern}`)
+  return text.replace(pattern, value)
+}
+
 function adapt(dir, pkg) {
   const id = pkg.name, name = `${scope}/${id}`
   const replace = (file, pattern, replacement) => {
     const path = join(dir, file)
     writeFileSync(path, replaceOnce(readFileSync(path, 'utf8'), pattern, replacement))
   }
+  const replaceMany = (file, pattern, replacement) => {
+    const path = join(dir, file)
+    writeFileSync(path, replaceEvery(readFileSync(path, 'utf8'), pattern, replacement))
+  }
   // Only distribution identities change. Preserve loader row ids, service
   // names, account storage and the original Git package's upgrade path.
-  replace('cordis.patch.yml', new RegExp(`^( +name: )${id}$`, 'gm'), `$1'${name}'`)
+  replaceMany('cordis.patch.yml', new RegExp(`^( +name: )${id}$`, 'gm'), `$1'${name}'`)
   const client = pkg.exports['./client']
   replace(client, new RegExp(`(__ModuleLoader__\\.load\\(\\{\\s*id:\\s*)['"]${id}['"]`, 'g'), `$1'${name}'`)
   if (id.startsWith('dsh-llm-')) {
@@ -75,7 +84,8 @@ function build(entry, dir) {
   assert.ok(pkg.keywords.includes('dsh-plugin') && !pkg.private)
   assert.ok(!Object.keys(pkg.scripts ?? {}).some(k => /install|prepare|pack|publish/.test(k)), 'Lifecycle scripts require review')
   if (scoped) adapt(cwd, pkg)
-  assert.equal(read('cordis.patch.yml').match(/^ +name: ['"]?([^'"\s]+)['"]?$/m)?.[1], pkg.name)
+  const patchNames = [...read('cordis.patch.yml').matchAll(/^ +name: ['"]?([^'"\s]+)['"]?$/gm)].map(m => m[1])
+  assert.ok(patchNames.length > 0 && patchNames.every(n => n === pkg.name))
   assert.equal(read(pkg.exports['./client']).match(/__ModuleLoader__\.load\(\{\s*id:\s*['"]([^'"]+)['"]/)?.[1], pkg.name)
   const [pack] = JSON.parse(npm(['pack', '--workspaces=false', '--ignore-scripts', '--offline', '--json', '--pack-destination', dir], { cwd }))
   assert.equal(pack.name, pkg.name); assert.equal(pack.version, version)
