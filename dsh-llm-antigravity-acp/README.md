@@ -2,6 +2,8 @@
 
 把本机已登录的 Google Antigravity CLI（`agy`）作为 DeepSeek Harness 的一级模型 provider 接入。模型出现在输入框右下角的模型选择器里，与 DeepSeek、GLM 等直连 provider 同级使用。DSH 和 CLI 分别管理自己的上下文压缩。
 
+**0.4.14**：允许插件在 DSH `0.4.0-rc.1` 起的 0.4 系列加载，保留原有 0.2 / 0.3 兼容范围。
+
 **0.4.13**：
 - **新增多账号 7 天周配额预热（参考 `lbjlaq/Antigravity-Manager`）**：
   - **直连 Cloud Code PA 极轻量 HTTP 预热**：针对 100% 满额且 7 天重置倒计时未启动（空 `resetTime`、已到重置点 ±60s 或 7 天满时间滑动窗口）的周配额组（`Gemini`、Pro 独立 `Argon`、`Claude / GPT`），复用各账号独立代理隔离与 OAuth 凭据向 `v1internal:streamGenerateContent?alt=sse`（失败回退 `generateContent`）发送极小额请求（`ping` / `Say hi`、`maxOutputTokens: 1`），不拉起 `agy acp` 子进程、不污染会话，单次仅消耗约 0.0006% 周配额即可锁死并启动 7 天倒计时。
