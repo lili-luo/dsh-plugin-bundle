@@ -22,7 +22,7 @@ import { AuthRejectedError, inspectCloudCodeAccount, readSubscriptionPlan, sendC
 import { COMPACT_ENV, ContextProbe, officialWindow } from "./context-window.js";
 import { hasFileSession, loginFiles } from "./credential-files.js";
 import { forgetCachedPlan, readCachedPlan, writeCachedPlan } from "./plan-cache.js";
-import { AGENT_TOOL_PREFIX, inputPrompt, LOCKED_REPLAY_BUDGET_BYTES, prepareNativeRequest, renderFullToolContracts, renderTranscript, replayPrompt, splitSystem, UNLOCKED_REPLAY_BUDGET_BYTES, } from "./history.js";
+import { AGENT_TOOL_PREFIX, formatUnavailableImagePlaceholder, inputPrompt, LOCKED_REPLAY_BUDGET_BYTES, prepareNativeRequest, renderFullToolContracts, renderTranscript, replayPrompt, splitSystem, UNLOCKED_REPLAY_BUDGET_BYTES, } from "./history.js";
 import { labeled } from "./labels.js";
 import { JsonRpcClosedError, JsonRpcRemoteError } from "./jsonrpc.js";
 import { McpBridge } from "./mcp-bridge.js";
@@ -2000,6 +2000,47 @@ export class AntigravityRuntime {
             this.dropTurn(conv, 'The harness turn ended.');
         }
     }
+    isOwned(conv) {
+        return this.conversations.get(conv.key) === conv;
+    }
+    stoppedError(keepPersisted = true) {
+        return new LlmError(keepPersisted ? 'The session was stopped.' : 'The session was deleted.', 'ABORTED');
+    }
+    /**
+     * Release live ACP conversations and workers owned by stopped or deleted DSH
+     * sessions (called from `workspace/session-stop` and `workspace/session-deleted`).
+     * Keeps persisted `session-index.json` mappings when `keepPersisted` is true
+     * (archive/stop) and removes them when false (permanent deletion).
+     * @param sessionIds - DSH session ids to stop or delete.
+     * @param keepPersisted - true to keep persisted session mappings for later unarchive.
+     */
+    async stopSessions(sessionIds, keepPersisted = true) {
+        const idSet = new Set(sessionIds.filter(id => id.length > 0));
+        if (idSet.size === 0)
+            return;
+        if (!keepPersisted) {
+            for (const id of idSet)
+                this.sessions.forget(id);
+        }
+        const matching = [];
+        for (const conv of this.conversations.values()) {
+            if (conv.dshSessionId !== undefined && idSet.has(conv.dshSessionId))
+                matching.push(conv);
+        }
+        const reason = keepPersisted ? 'The session was stopped.' : 'The session was deleted.';
+        for (const conv of matching) {
+            if (keepPersisted && conv.turn === undefined && !conv.opening) {
+                this.persistConversation(conv);
+            }
+            conv.promptGen++;
+            this.conversations.delete(conv.key);
+            this.turnBudgets.delete(conv);
+            this.dropTurn(conv, reason, keepPersisted, 'ABORTED');
+        }
+        for (const conv of matching) {
+            await this.resetSession(conv, keepPersisted);
+        }
+    }
     clearSteerTimer(conv) {
         if (conv.steerTimer !== undefined) {
             clearTimeout(conv.steerTimer);
@@ -2210,6 +2251,7 @@ export class AntigravityRuntime {
         finally {
             conv.steerDispatching = false;
             if (!this.disposed
+                && this.isOwned(conv)
                 && conv.pendingSteerMessages.length > 0
                 && conv.steerTimer === undefined
                 && conv.steerHandoff === undefined
@@ -2253,8 +2295,8 @@ export class AntigravityRuntime {
             conv = await this.acquireConversation(key, purpose, options.sessionId);
             conv.lastUsed = Date.now();
             for (;;) {
-                if (options.signal?.aborted) {
-                    yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'Request aborted', code: 'ABORTED' } } };
+                if (!this.isOwned(conv) || options.signal?.aborted) {
+                    yield { type: 'finish', reason: { kind: 'aborted', failure: { message: this.isOwned(conv) ? 'Request aborted' : 'The session was stopped.', code: 'ABORTED' } } };
                     return;
                 }
                 const now = Date.now();
@@ -2294,8 +2336,11 @@ export class AntigravityRuntime {
                     return;
                 }
                 catch (error) {
-                    // Bad requests are not account failures, even if a field name mentions quota.
-                    if (error instanceof LlmError && (error.code === 'INVALID_REQUEST' || error.code === 'ACP_SESSION_REBUILD'))
+                    if (!this.isOwned(conv)) {
+                        throw error instanceof LlmError && error.code === 'ABORTED' ? error : this.stoppedError(true);
+                    }
+                    // Bad requests, aborts, and content safety refusals are not account failures, even if text mentions quota.
+                    if (error instanceof LlmError && (error.code === 'INVALID_REQUEST' || error.code === 'ACP_SESSION_REBUILD' || error.code === 'CONTENT_REFUSED' || error.code === 'ABORTED'))
                         throw error;
                     if (error instanceof InterruptedNativeAction) {
                         if (failureCode(error.failure) === 'INVALID_REQUEST') {
@@ -2552,6 +2597,10 @@ export class AntigravityRuntime {
             await this.resetSession(conv);
         }
         const proc = await this.ensureSlotReady(slot, desiredMode === 'native' ? preferredNativeCwd : undefined, conv);
+        if (!this.isOwned(conv)) {
+            yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'The session was stopped.', code: 'ABORTED' } } };
+            return;
+        }
         const engineMode = slot.engineMode ?? desiredMode;
         const activeCloak = this.effectivePromptCloak(engineMode);
         if (engineMode !== desiredMode || activeCloak !== promptCloak) {
@@ -2684,6 +2733,7 @@ export class AntigravityRuntime {
                                 ? await inputPrompt(unsent, this.safeReadImage, { omitPureToolUpdates: true, cloak: promptCloak })
                                 : [];
                             if (this.disposed
+                                || !this.isOwned(conv)
                                 || Boolean(options.signal?.aborted)
                                 || conv.turn !== handoff.turn
                                 || conv.process !== proc
@@ -2718,6 +2768,7 @@ export class AntigravityRuntime {
                                         // preserve any buffered visible prose and open a fresh in-place turn for the delta.
                                         await Promise.race([conv.promptSettled, delay(3_000)]);
                                         if (this.disposed
+                                            || !this.isOwned(conv)
                                             || Boolean(options.signal?.aborted)
                                             || conv.turn !== handoff.turn
                                             || conv.process !== proc
@@ -2762,6 +2813,7 @@ export class AntigravityRuntime {
                         return;
                     }
                     if (!this.disposed
+                        && this.isOwned(conv)
                         && conv.pendingSteerMessages.length > 0
                         && conv.steerTimer === undefined
                         && conv.steerHandoff === undefined
@@ -2852,6 +2904,10 @@ export class AntigravityRuntime {
             const toolDelta = consumeToolDelta(conv, tools);
             if (toolDelta.length > 0)
                 blocks.unshift({ type: 'text', text: `${toolDelta}\n\n` });
+        }
+        if (!this.isOwned(conv) || conv.sessionId === undefined) {
+            yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'The session was stopped.', code: 'ABORTED' } } };
+            return;
         }
         if (options.signal?.aborted) {
             await this.resetSession(conv);
@@ -2949,6 +3005,13 @@ export class AntigravityRuntime {
             await Promise.race([conv.promptSettled, delay(3_000)]);
             blocks = [{ type: 'text', text: REROLL_CONTINUATION_PROMPT }];
         }
+        if (!this.isOwned(conv) || conv.sessionId === undefined || options.signal?.aborted) {
+            if (this.isOwned(conv) && options.signal?.aborted) {
+                await this.resetSession(conv);
+            }
+            yield { type: 'finish', reason: { kind: 'aborted', failure: { message: this.isOwned(conv) ? 'Request aborted' : 'The session was stopped.', code: 'ABORTED' } } };
+            return;
+        }
         conv.sandboxMode = sandboxMode;
         conv.writableRoots = writableRoots;
         const mirrorEnabled = engineMode === 'native' && conv.purpose === MAIN_PURPOSE && this.mirrorNativeSteps() && hasNativeMirrorTool(options.tools);
@@ -3013,7 +3076,13 @@ export class AntigravityRuntime {
                 mcpServers: mount.mcpServers,
                 _meta: { antigravity: { systemPrompt: { append: mount.systemAppend } } },
             }, mount.listener, 60_000);
-            conv.sessionId = result.sessionId || persisted.acpSessionId;
+            const loadedId = result.sessionId || persisted.acpSessionId;
+            if (!this.isOwned(conv)) {
+                void proc.closeSession(loadedId);
+                detachBridge(conv, tenant => this.releaseTenant(tenant));
+                throw this.stoppedError(true);
+            }
+            conv.sessionId = loadedId;
             conv.process = proc;
             conv.engineMode = engineMode;
             conv.promptCloak = promptCloak;
@@ -3033,6 +3102,9 @@ export class AntigravityRuntime {
             conv.promptCloak = undefined;
             conv.sessionCwd = undefined;
             detachBridge(conv, tenant => this.releaseTenant(tenant));
+            if (!this.isOwned(conv)) {
+                throw error instanceof LlmError && error.code === 'ABORTED' ? error : this.stoppedError(true);
+            }
             this.sessions.forget(dshId);
             this.host.log.info(`antigravity-acp: session/load unavailable for ${persisted.acpSessionId} (${error instanceof Error ? error.message : String(error)}); falling back to session/new`);
             return false;
@@ -3396,6 +3468,11 @@ export class AntigravityRuntime {
                 mcpServers: mount.mcpServers,
                 _meta: { antigravity: { systemPrompt: { append: mount.systemAppend } } },
             }, mount.listener, 120_000);
+            if (!this.isOwned(conv)) {
+                void proc.closeSession(result.sessionId);
+                detachBridge(conv, tenant => this.releaseTenant(tenant));
+                throw this.stoppedError(true);
+            }
             conv.sessionId = result.sessionId;
             conv.process = proc;
             conv.engineMode = engineMode;
@@ -3489,7 +3566,7 @@ export class AntigravityRuntime {
     async resetSession(conv, keepPersisted = false) {
         this.clearSteerState(conv);
         conv.backgroundSubagentActive = false;
-        if (!keepPersisted)
+        if (!keepPersisted && conv.purpose === MAIN_PURPOSE)
             this.sessions.forget(conv.dshSessionId);
         if (conv.sessionId !== undefined && conv.process !== undefined) {
             void conv.process.closeSession(conv.sessionId);
@@ -3813,6 +3890,8 @@ export class AntigravityRuntime {
                 },
                 consumeStepUsage: async (sampleOptions) => {
                     const currentSessionId = conv.sessionId;
+                    if (currentSessionId === undefined)
+                        return undefined;
                     const dbPath = sessionDbPath(slot.layout.geminiDir, currentSessionId);
                     if (!existsSync(dbPath))
                         return undefined;
@@ -3900,7 +3979,8 @@ export class AntigravityRuntime {
             if (conv.turn === turn)
                 conv.turn = undefined;
             conv.dirty = true;
-            this.sessions.forget(conv.dshSessionId);
+            if (this.isOwned(conv) && conv.purpose === MAIN_PURPOSE)
+                this.sessions.forget(conv.dshSessionId);
             if (unsafe)
                 throw new InterruptedNativeAction(failure);
             if (rebuild) {
@@ -3921,7 +4001,8 @@ export class AntigravityRuntime {
             conv.backgroundSubagentActive = false;
             await turnSettled(turn, 5_000);
             conv.dirty = true;
-            this.sessions.forget(conv.dshSessionId);
+            if (this.isOwned(conv) && conv.purpose === MAIN_PURPOSE)
+                this.sessions.forget(conv.dshSessionId);
         }
         else if (turn.steerHandedOff) {
             this.clearSteerTimer(conv);
@@ -3951,7 +4032,8 @@ export class AntigravityRuntime {
             conv.knownIds = ctx.nextKnownIds;
             conv.reanswer.rounds += 1;
             conv.health.finalizeTurnHealth(options.model);
-            this.persistConversation(conv);
+            if (this.isOwned(conv))
+                this.persistConversation(conv);
         }
         conv.reportedToolCalls.clear();
         if (conv.turn === turn)
@@ -4061,6 +4143,7 @@ export class AntigravityRuntime {
                 return 'lost';
             }
             if (this.disposed
+                || !this.isOwned(conv)
                 || conv.turn !== turn
                 || conv.process !== proc
                 || conv.sessionId !== sessionId
@@ -4091,6 +4174,7 @@ export class AntigravityRuntime {
         finally {
             conv.steerDispatching = false;
             if (!this.disposed
+                && this.isOwned(conv)
                 && conv.pendingSteerMessages.length > 0
                 && conv.steerTimer === undefined
                 && conv.steerHandoff === undefined
@@ -4155,24 +4239,25 @@ export class AntigravityRuntime {
                             extraImages.push({ type: 'image', data: resolved.data, mimeType: resolved.mimeType });
                         }
                         else {
-                            unavailableImageNotes.push(`[image ${block.attachment.attachmentId} unavailable]`);
+                            unavailableImageNotes.push(formatUnavailableImagePlaceholder(block.attachment.attachmentId));
                         }
                     }
                     catch (error) {
                         this.host.log.warn(`antigravity-acp: failed to read steered image ${block.attachment.attachmentId}: ${error instanceof Error ? error.message : String(error)}`);
-                        unavailableImageNotes.push(`[image ${block.attachment.attachmentId} unavailable]`);
+                        unavailableImageNotes.push(formatUnavailableImagePlaceholder(block.attachment.attachmentId));
                     }
                 }
             }
         }
         // Re-check abort and ownership after async image reads before mutating tool delta, pendingCalls, or conv.turn.
         if (Boolean(signal?.aborted)) {
-            if (conv.turn === turn && conv.process === proc && conv.sessionId === sessionId && !turn.abandoned) {
+            if (this.isOwned(conv) && conv.turn === turn && conv.process === proc && conv.sessionId === sessionId && !turn.abandoned) {
                 this.dropTurn(conv, 'The harness cancelled this request.');
             }
             return 'lost';
         }
         if (this.disposed
+            || !this.isOwned(conv)
             || conv.turn !== turn
             || conv.process !== proc
             || conv.sessionId !== sessionId
@@ -4243,6 +4328,17 @@ export class AntigravityRuntime {
             const isLast = index === lastMcpIndex;
             const tail = isLast && suffix.length > 0 ? `\n\n${suffix}` : '';
             const result = await this.toBridgeResult(call.name, message.content, message.isError === true, Buffer.byteLength(tail, 'utf8'));
+            if (this.disposed
+                || !this.isOwned(conv)
+                || conv.turn !== turn
+                || conv.process !== proc
+                || conv.sessionId !== sessionId
+                || turn.abandoned) {
+                for (const remaining of pending.slice(index)) {
+                    remaining.result.resolve({ isError: true, content: [{ type: 'text', text: 'The session was stopped.' }] });
+                }
+                return 'lost';
+            }
             if (tail.length > 0)
                 result.content.push({ type: 'text', text: tail });
             if (isLast && allExtraImages.length > 0)
@@ -4310,7 +4406,7 @@ export class AntigravityRuntime {
                 if (image !== undefined)
                     items.push({ type: 'image', data: image.data, mimeType: image.mimeType });
                 else
-                    items.push({ type: 'text', text: `[image ${block.attachment.attachmentId} unavailable]` });
+                    items.push({ type: 'text', text: formatUnavailableImagePlaceholder(block.attachment.attachmentId) });
             }
             else {
                 const rendered = renderTranscript([{ role: 'user', content: [block] }]);
@@ -4322,8 +4418,8 @@ export class AntigravityRuntime {
             items.push({ type: 'text', text: '(no output)' });
         return { content: boundBridgeContent(toolName, items, reservedBytes, isError), ...isError ? { isError: true } : {} };
     }
-    /** Abandon the live turn and end any in-flight step with a retryable `TRANSPORT` failure. */
-    dropTurn(conv, reason) {
+    /** Abandon the live turn and end any in-flight step with a `TRANSPORT` or `ABORTED` failure. */
+    dropTurn(conv, reason, keepPersisted = false, code = 'TRANSPORT') {
         this.clearSteerState(conv, reason);
         conv.backgroundSubagentActive = false;
         const turn = conv.turn;
@@ -4335,12 +4431,13 @@ export class AntigravityRuntime {
             conv.process?.cancel(conv.sessionId);
         turn.abandon(reason);
         if (!turn.finished) {
-            turn.pushError(new LlmError(labeled('TRANSPORT', reason), 'TRANSPORT'));
+            turn.pushError(new LlmError(labeled(code, reason), code));
         }
         conv.turn = undefined;
         conv.dirty = true;
         conv.reportedToolCalls.clear();
-        this.sessions.forget(conv.dshSessionId);
+        if (!keepPersisted && conv.purpose === MAIN_PURPOSE)
+            this.sessions.forget(conv.dshSessionId);
     }
     isIdle(conv) {
         return conv.turn === undefined && !conv.opening;
@@ -4354,11 +4451,12 @@ export class AntigravityRuntime {
         }
         const idle = this.isIdle(conv);
         if (idle && (conv.purpose !== MAIN_PURPOSE || conv.key.startsWith('anon-'))) {
-            await this.resetSession(conv);
-            this.conversations.delete(conv.key);
+            await this.resetSession(conv, true);
+            if (this.isOwned(conv))
+                this.conversations.delete(conv.key);
             return;
         }
-        if (idle && conv.sessionId === undefined && this.conversations.get(conv.key) === conv) {
+        if (idle && conv.sessionId === undefined && this.isOwned(conv)) {
             this.conversations.delete(conv.key);
         }
     }
@@ -5728,6 +5826,9 @@ export function mapError(error) {
         return new LlmError(labeled('TRANSPORT', `Antigravity ACP link closed: ${message}`), 'TRANSPORT', { cause: error });
     if (/\bINVALID_ARGUMENT\b|\bInvalidArgument,\s*HTTP 400\b/i.test(message)) {
         return new LlmError(labeled('INVALID_REQUEST', message), 'INVALID_REQUEST', { cause: error });
+    }
+    if (/the response was blocked by content safety filters/i.test(message)) {
+        return new LlmError(labeled('CONTENT_REFUSED', message), 'CONTENT_REFUSED', { cause: error });
     }
     if (/VALIDATION_REQUIRED|verify your account/i.test(message)) {
         return new LlmError(`${message} Open Settings → Antigravity and use "Verify" on the account card to finish Google account verification.`, 'AUTH', { cause: error });
