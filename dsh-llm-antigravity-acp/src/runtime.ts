@@ -348,6 +348,8 @@ export class AntigravityRuntime implements AccountAdmin {
   private readonly gateMutex = new KeyedMutex()
   /** Re-answer budget of each conversation's current user turn; survives ACP session replacement. */
   private readonly turnBudgets = new WeakMap<Conversation, { turnKey: string; granted: number; discoveryRebuilt?: boolean }>()
+  /** Monotonic per-session stop counter; prevents queued stream waiters from starting after a stop/delete. */
+  private readonly sessionStopGen = new Map<string, number>()
   private readonly fingerprints = new RunFingerprintCache()
   private sweeper: ReturnType<typeof setInterval> | undefined
   private lastTurn: RuntimeStatus['lastTurn']
@@ -2202,6 +2204,15 @@ export class AntigravityRuntime implements AccountAdmin {
   async stopSessions(sessionIds: readonly string[], keepPersisted = true): Promise<void> {
     const idSet = new Set(sessionIds.filter(id => id.length > 0))
     if (idSet.size === 0) return
+    for (const id of idSet) {
+      this.sessionStopGen.set(id, (this.sessionStopGen.get(id) ?? 0) + 1)
+    }
+    if (this.sessionStopGen.size > 4_096) {
+      for (const oldKey of this.sessionStopGen.keys()) {
+        if (this.sessionStopGen.size <= 2_048) break
+        if (!idSet.has(oldKey)) this.sessionStopGen.delete(oldKey)
+      }
+    }
     if (!keepPersisted) {
       for (const id of idSet) this.sessions.forget(id)
     }
@@ -2477,6 +2488,7 @@ export class AntigravityRuntime implements AccountAdmin {
     const purpose = declaredPurpose !== undefined && declaredPurpose.length > 0 ? declaredPurpose : MAIN_PURPOSE
     const scope = options.sessionId ?? `anon-${randomBytes(6).toString('hex')}`
     const key = `${scope}|${purpose}`
+    const startStopGen = options.sessionId !== undefined ? (this.sessionStopGen.get(options.sessionId) ?? 0) : 0
     const release = await this.mutex.acquire(key)
     const family = familyForModel(options.model)
     const cooldownKey: CooldownKey = /argon/i.test(options.model) ? 'argon' : family
@@ -2485,6 +2497,10 @@ export class AntigravityRuntime implements AccountAdmin {
     let conv: Conversation | undefined
     let emitted = false
     try {
+      if (options.sessionId !== undefined && (this.sessionStopGen.get(options.sessionId) ?? 0) !== startStopGen) {
+        yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'The session was stopped.', code: 'ABORTED' } } }
+        return
+      }
       conv = await this.acquireConversation(key, purpose, options.sessionId)
       conv.lastUsed = Date.now()
       for (;;) {
@@ -2532,11 +2548,17 @@ export class AntigravityRuntime implements AccountAdmin {
           }
           return
         } catch (error) {
+          const ownCode = typeof (error as { code?: unknown } | null)?.code === 'string'
+            ? (error as { code: string }).code
+            : undefined
           if (!this.isOwned(conv)) {
-            throw error instanceof LlmError && error.code === 'ABORTED' ? error : this.stoppedError(true)
+            throw error instanceof LlmError && ownCode === 'ABORTED' ? error : this.stoppedError(true)
           }
           // Bad requests, aborts, and content safety refusals are not account failures, even if text mentions quota.
-          if (error instanceof LlmError && (error.code === 'INVALID_REQUEST' || error.code === 'ACP_SESSION_REBUILD' || error.code === 'CONTENT_REFUSED' || error.code === 'ABORTED')) throw error
+          if (
+            !(error instanceof InterruptedNativeAction)
+            && (ownCode === 'INVALID_REQUEST' || ownCode === 'ACP_SESSION_REBUILD' || ownCode === 'CONTENT_REFUSED' || ownCode === 'ABORTED')
+          ) throw error
           if (error instanceof InterruptedNativeAction) {
             if (failureCode(error.failure) === 'INVALID_REQUEST') {
               throw LlmError.fromFailure({
@@ -3101,9 +3123,9 @@ export class AntigravityRuntime implements AccountAdmin {
       : LOCKED_REPLAY_BUDGET_BYTES
     let blocks: AcpPromptBlock[]
     if (plan.rebuild) {
-      blocks = await replayPrompt(plan.history, plan.input, this.host.readImage, replayBudget, promptCloak)
+      blocks = await replayPrompt(plan.history, plan.input, this.safeReadImage, replayBudget, promptCloak)
     } else {
-      blocks = await inputPrompt(plan.input, this.host.readImage, { omitPureToolUpdates: true, cloak: promptCloak })
+      blocks = await inputPrompt(plan.input, this.safeReadImage, { omitPureToolUpdates: true, cloak: promptCloak })
       const toolDelta = consumeToolDelta(conv, tools)
       if (toolDelta.length > 0) blocks.unshift({ type: 'text', text: `${toolDelta}\n\n` })
     }
@@ -3207,7 +3229,7 @@ export class AntigravityRuntime implements AccountAdmin {
         const replayBudget = slot.preflight?.unlock.status === 'unlocked'
           ? UNLOCKED_REPLAY_BUDGET_BYTES
           : LOCKED_REPLAY_BUDGET_BYTES
-        blocks = await replayPrompt(plan.history, plan.input, this.host.readImage, replayBudget, promptCloak)
+        blocks = await replayPrompt(plan.history, plan.input, this.safeReadImage, replayBudget, promptCloak)
         // A later replacement of this session must re-send the full replay, not the
         // stale incremental input the replaced session was originally sent.
         conv.reanswer.blocks = blocks
@@ -4122,21 +4144,25 @@ export class AntigravityRuntime implements AccountAdmin {
         holdZeroThoughtText,
         backgroundQuietCommitMs: this.host.backgroundQuietCommitMs ?? DEFAULT_BACKGROUND_QUIET_COMMIT_MS,
         shouldCommitBackgroundWait: () => conv.backgroundSubagentActive,
+        isStopped: () => this.disposed || !this.isOwned(conv),
         continuePrompt: () => {
-          const p = proc.prompt(conv.sessionId as string, [{ type: 'text', text: CONTINUE_PROMPT }])
+          if (!this.isOwned(conv) || conv.sessionId === undefined) return Promise.reject(this.stoppedError(true))
+          const p = proc.prompt(conv.sessionId, [{ type: 'text', text: CONTINUE_PROMPT }])
           conv.promptSettled = Promise.allSettled([conv.promptSettled, p]).then(() => undefined)
           return p
         },
         continueAfterPermissionDenial: (denials) => {
+          if (!this.isOwned(conv) || conv.sessionId === undefined) return Promise.reject(this.stoppedError(true))
           const p = proc.prompt(
-            conv.sessionId as string,
+            conv.sessionId,
             [{ type: 'text', text: formatPermissionDenialContinuation(denials, conv.sessionCwd) }],
           )
           conv.promptSettled = Promise.allSettled([conv.promptSettled, p]).then(() => undefined)
           return p
         },
         continueWithExtras: (blocks) => {
-          const p = proc.prompt(conv.sessionId as string, blocks)
+          if (!this.isOwned(conv) || conv.sessionId === undefined) return Promise.reject(this.stoppedError(true))
+          const p = proc.prompt(conv.sessionId, blocks)
           conv.promptSettled = Promise.allSettled([conv.promptSettled, p]).then(() => undefined)
           return p
         },
@@ -4144,13 +4170,15 @@ export class AntigravityRuntime implements AccountAdmin {
           if (conv.sessionId !== undefined) proc.cancel(conv.sessionId)
         },
         recordUsage: (usage, steps) => {
+          if (!this.isOwned(conv)) return
           this.lastTurn = { model: options.model, effort, steps, ...usage !== undefined ? { usage } : {}, at: new Date().toISOString() }
         },
         verifyEndTurn: async () => {
-          if (conv.purpose !== MAIN_PURPOSE || !isGemini4Flagship(options.model) || conv.sessionId === undefined) {
+          const currentSessionId = conv.sessionId
+          if (!this.isOwned(conv) || conv.purpose !== MAIN_PURPOSE || !isGemini4Flagship(options.model) || currentSessionId === undefined) {
             return 'ok'
           }
-          const dbPath = sessionDbPath(slot.layout.geminiDir, conv.sessionId)
+          const dbPath = sessionDbPath(slot.layout.geminiDir, currentSessionId)
           if (!existsSync(dbPath)) return 'ok'
           if (this.usageSource(conv, dbPath) !== 'gen') return 'ok'
           // The merged read both reports this step's usage and judges its route, so
@@ -4159,6 +4187,7 @@ export class AntigravityRuntime implements AccountAdmin {
             isToolStep: false,
             isInterceptable: false,
           })
+          if (!this.isOwned(conv) || conv.sessionId !== currentSessionId) return 'ok'
           if (verdict?.degraded !== true) return 'ok'
           // A verdict outside the intervention level is recorded (the end-of-turn
           // read already counts it as this turn's hit) and the answer is delivered.
@@ -4180,7 +4209,7 @@ export class AntigravityRuntime implements AccountAdmin {
         },
         consumeStepUsage: async (sampleOptions) => {
           const currentSessionId = conv.sessionId
-          if (currentSessionId === undefined) return undefined
+          if (!this.isOwned(conv) || currentSessionId === undefined) return undefined
           const dbPath = sessionDbPath(slot.layout.geminiDir, currentSessionId)
           if (!existsSync(dbPath)) return undefined
           const source = this.usageSource(conv, dbPath)
@@ -4190,9 +4219,10 @@ export class AntigravityRuntime implements AccountAdmin {
             let batch = readModelStepsAfter(dbPath, conv.usageCursor)
             for (let attempt = 0; batch === undefined && attempt < 3; attempt++) {
               await delay(25)
+              if (!this.isOwned(conv) || conv.sessionId !== currentSessionId) return undefined
               batch = readModelStepsAfter(dbPath, conv.usageCursor)
             }
-            if (batch === undefined) return undefined
+            if (batch === undefined || !this.isOwned(conv) || conv.sessionId !== currentSessionId) return undefined
             conv.usageCursor = batch.maxIdx
             conv.health.observeStepBatchHealth(options.model, effort, batch)
             turn.recordStepBatch(batch)
@@ -4203,6 +4233,7 @@ export class AntigravityRuntime implements AccountAdmin {
           // end-of-turn check; reading again would only find an empty cursor.
           if (!turn.hasStagedUsage()) {
             await this.readGenStepSample(conv, turn, dbPath, options.model, effort, { isToolStep: false, isInterceptable: false })
+            if (!this.isOwned(conv) || conv.sessionId !== currentSessionId) return undefined
           }
           if (sampleOptions.final) {
             // Last step of the ACP turn: the only point where a tail `gen_metadata`
@@ -4216,7 +4247,7 @@ export class AntigravityRuntime implements AccountAdmin {
         },
       }, options.signal)) {
         if (chunk.type === 'block-end' && chunk.block.type === 'tool-call') conv.issuedIds.add(chunk.block.id)
-        if (chunk.type === 'usage') this.noteUsage(slot, chunk.usage)
+        if (chunk.type === 'usage' && this.isOwned(conv)) this.noteUsage(slot, chunk.usage)
         if (chunk.type === 'finish') finishKind = chunk.reason.kind
         yield chunk
       }
@@ -4373,13 +4404,14 @@ export class AntigravityRuntime implements AccountAdmin {
         : []
       // Re-check abort, liveness, and ownership after async image resolution.
       if (Boolean(signal?.aborted)) {
-        if (conv.turn === turn && conv.process === proc && conv.sessionId === sessionId && !turn.abandoned) {
+        if (this.isOwned(conv) && conv.turn === turn && conv.process === proc && conv.sessionId === sessionId && !turn.abandoned) {
           this.dropTurn(conv, 'The harness cancelled this request.')
         }
         return 'lost'
       }
       if (
         this.disposed
+        || !this.isOwned(conv)
         || conv.turn !== turn
         || conv.process !== proc
         || conv.sessionId !== sessionId
@@ -4648,12 +4680,12 @@ export class AntigravityRuntime implements AccountAdmin {
     return !turn.finished && !turn.promptEnded
   }
 
-  /** Fault-tolerant image resolver for steer prompts: logs and degrades to `[image ... unavailable]`. */
+  /** Fault-tolerant image resolver: logs and degrades to `[image ... unavailable]`. */
   private readonly safeReadImage: ImageResolver = async (block) => {
     try {
       return await this.host.readImage(block)
     } catch (error) {
-      this.host.log.warn(`antigravity-acp: failed to read steered image ${block.attachment.attachmentId}: ${error instanceof Error ? error.message : String(error)}`)
+      this.host.log.warn(`antigravity-acp: failed to read image ${block.attachment.attachmentId}: ${error instanceof Error ? error.message : String(error)}`)
       return undefined
     }
   }
@@ -4716,6 +4748,7 @@ export class AntigravityRuntime implements AccountAdmin {
   }
 
   private async afterStep(conv: Conversation): Promise<void> {
+    if (!this.isOwned(conv)) return
     conv.lastUsed = Date.now()
     const servedAccountId = conv.accountId
     if (servedAccountId !== undefined) {

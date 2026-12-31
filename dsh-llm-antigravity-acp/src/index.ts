@@ -329,6 +329,11 @@ export function apply(ctx: Context, config: Config): void {
       if (ids.length > 0) return runtime.stopSessions(ids, true)
     })
     if (typeof offSessionStop === 'function') yield offSessionStop
+    const offSessionArchived = eventsCtx.on?.('workspace/session-archived', (payload) => {
+      const ids = extractSessionIds(payload)
+      if (ids.length > 0) return runtime.stopSessions(ids, true)
+    })
+    if (typeof offSessionArchived === 'function') yield offSessionArchived
     const offSessionDeleted = eventsCtx.on?.('workspace/session-deleted', (payload) => {
       const ids = extractSessionIds(payload)
       if (ids.length > 0) return runtime.stopSessions(ids, false)
@@ -344,12 +349,28 @@ export function apply(ctx: Context, config: Config): void {
     if (typeof tools?.include !== 'function') return
     let ptcScopes = new WeakMap<object, boolean>()
     const liveAgents = new Set<object>()
+    let active = true
     const probeScopePtc = (scope: object): void => {
       if (typeof tools.get !== 'function') return
       try {
         ptcScopes.set(scope, tools.get('run_code', scope) !== undefined)
       } catch {
-        // Root registry may not be mounted yet or currently evaluating; keep fallback.
+        // Root registry may not be mounted yet or currently evaluating; drop any
+        // stale cached boolean so `scopeIsPtc` falls back to session metadata.
+        ptcScopes.delete(scope)
+      }
+    }
+    const seedAgents = (agents: { list?: () => Iterable<unknown> } | undefined): void => {
+      if (!active || typeof agents?.list !== 'function') return
+      try {
+        for (const agent of agents.list()) {
+          if (agent !== null && typeof agent === 'object') {
+            liveAgents.add(agent)
+            probeScopePtc(agent)
+          }
+        }
+      } catch {
+        // Agent registry may be transiently unavailable; event listeners and fallback remain active.
       }
     }
     const unwrapAgent = (payload: unknown): object | undefined => {
@@ -367,17 +388,10 @@ export function apply(ctx: Context, config: Config): void {
       scope => ptcScopes.get(scope),
     )
     toolsCtx.effect(function* () {
+      active = true
       const offInclude = tools.include!(mirrorRegistry)
       if (typeof offInclude === 'function') yield offInclude
-      const agents = toolsCtx.get('agents') as { list?: () => Iterable<unknown> } | undefined
-      if (typeof agents?.list === 'function') {
-        for (const agent of agents.list()) {
-          if (agent !== null && typeof agent === 'object') {
-            liveAgents.add(agent)
-            probeScopePtc(agent)
-          }
-        }
-      }
+      seedAgents(toolsCtx.get('agents') as { list?: () => Iterable<unknown> } | undefined)
       const toolsEvents = toolsCtx as unknown as {
         on?: (event: string, listener: (...args: unknown[]) => void) => () => void
       }
@@ -397,15 +411,24 @@ export function apply(ctx: Context, config: Config): void {
         }
       })
       if (typeof offDisposed === 'function') yield offDisposed
-      const offToolsChange = toolsEvents.on?.('tools/change', () => {
+      const refreshLiveAgents = (): void => {
         for (const agent of liveAgents) probeScopePtc(agent)
-      })
+      }
+      const offToolsChange = toolsEvents.on?.('tools/change', refreshLiveAgents)
       if (typeof offToolsChange === 'function') yield offToolsChange
+      const offPresetSelected = toolsEvents.on?.('agent-preset/selected', refreshLiveAgents)
+      if (typeof offPresetSelected === 'function') yield offPresetSelected
       yield () => {
+        active = false
         liveAgents.clear()
         ptcScopes = new WeakMap<object, boolean>()
       }
     }, 'antigravity-acp: native mirror tool')
+    ;(toolsCtx as unknown as {
+      inject?: (deps: string[], cb: (agentsCtx: Context) => void) => void
+    }).inject?.(['agents'], (agentsCtx) => {
+      seedAgents(agentsCtx.get('agents') as { list?: () => Iterable<unknown> } | undefined)
+    })
   })
 
   ctx.inject(['settings'], (settingsCtx) => {

@@ -11,8 +11,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { projectImagesForTextModel, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import { AntigravityAdapter } from '../lib/adapter.js'
-import { classifyAgentNotice } from '../lib/conversation.js'
+import { AcpTurn, classifyAgentNotice, pumpStep } from '../lib/conversation.js'
 import { formatImagePlaceholder, formatUnavailableImagePlaceholder, renderFullToolContracts } from '../lib/history.js'
 import { apply } from '../lib/index.js'
 import { createNativeMirrorRegistry, createNativeMirrorTool, NATIVE_MIRROR_TOOL_NAME } from '../lib/native-mirror.js'
@@ -194,10 +195,20 @@ test('classifyAgentNotice recognizes marked and unmarked third-party quota reach
   assert.equal(classifyAgentNotice(withReset, true).kind, 'error')
   assert.equal(classifyAgentNotice(withReset, true).code, 'QUOTA')
 
-  // Quoted prose explaining the error must remain model text
+  // Unmarked space-spelling and missing trailing period also classify as QUOTA at final
+  const unmarkedSpace = 'Third party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limit.'
+  assert.deepEqual(classifyAgentNotice('Third party quota', false), { kind: 'hold' })
+  assert.deepEqual(classifyAgentNotice(unmarkedSpace, false), { kind: 'hold' })
+  assert.equal(classifyAgentNotice(unmarkedSpace, true).code, 'QUOTA')
+  assert.equal(classifyAgentNotice(unmarked.slice(0, -1), true).code, 'QUOTA')
+
+  // Quoted prose explaining the error or starting with unrelated "Resets ..." text must remain model text
   const prose = `${unmarked} Here is why Claude models show that message.`
   assert.deepEqual(classifyAgentNotice(prose, false), { kind: 'emit' })
   assert.deepEqual(classifyAgentNotice(prose, true), { kind: 'emit' })
+  assert.deepEqual(classifyAgentNotice(`${unmarked} Resets are described below.`, true), { kind: 'emit' })
+  assert.deepEqual(classifyAgentNotice(`${unmarked} Reset the quota first.`, true), { kind: 'emit' })
+  assert.deepEqual(classifyAgentNotice(`${unmarked} Resets in 3h. Here is why.`, true), { kind: 'emit' })
 })
 
 // 2. Content safety filter refusal -> CONTENT_REFUSED without account failover
@@ -279,14 +290,23 @@ test('createNativeMirrorRegistry hides agy_native in PTC scopes while preserving
   // Switching back to non-PTC overrides stale header fallback
   ptcFlags.set(ptcAgent, false)
   assert.deepEqual(registry.getAll(ptcAgent), [tool])
+  // Throwing Proxy scope (such as a Cordis Context proxy) must fail safe instead of throwing
+  const throwingProxy = new Proxy({}, { get() { throw new Error('cannot get property without inject') } })
+  assert.deepEqual(registry.getAll(throwingProxy), [])
+  assert.equal(registry.get(NATIVE_MIRROR_TOOL_NAME, throwingProxy), undefined)
 })
 
-test('apply() probes PTC root outside getAll() via agent/created and tools/change without re-entering ctx.tools', async () => {
+test('apply() probes PTC root outside getAll() via agent/created, agents.list, tools/change, and agent-preset/selected without re-entering ctx.tools', async () => {
   const listeners = new Map()
   const cleanups = []
   let includedRegistry
   let insideGetAll = false
   let hasRunCode = true
+  let throwOnToolsGet = false
+  const existingAgent = {
+    model: { current: () => ({ provider: 'antigravity' }) },
+    session: { header: { agentPreset: 'preexisting-ptc' } },
+  }
 
   const probedScopes = []
   const mockTools = {
@@ -297,6 +317,7 @@ test('apply() probes PTC root outside getAll() via agent/created and tools/chang
     get(name, scope) {
       assert.equal(insideGetAll, false, 'must never call ctx.tools.get() re-entrantly inside getAll()')
       probedScopes.push(scope)
+      if (throwOnToolsGet) throw new Error('ToolRegistryUnavailableError')
       return name === 'run_code' && hasRunCode ? { name: 'run_code' } : undefined
     },
   }
@@ -309,6 +330,7 @@ test('apply() probes PTC root outside getAll() via agent/created and tools/chang
     get(service) {
       if (service === 'subprocess') return { spawn: () => { throw new Error('unused') } }
       if (service === 'tools') return mockTools
+      if (service === 'agents') return { list: () => [existingAgent] }
       return undefined
     },
     emit: () => {},
@@ -331,68 +353,114 @@ test('apply() probes PTC root outside getAll() via agent/created and tools/chang
       }
     },
     inject(deps, cb) {
-      if (deps.includes('tools')) cb(ctx)
+      if (deps.includes('tools') || deps.includes('agents')) cb(ctx)
     },
   }
 
-  const home = tempHome('agy-index-')
-  apply(ctx, {
-    provider: 'antigravity',
-    displayName: 'Antigravity',
-    command: process.execPath,
-    home,
-    accounts: [],
-    contextWindow: 0,
-    defaultEffort: 'high',
-    autoPatch: false,
-    patchScript: join(home, 'missing.py'),
-    maxLiveSessions: 8,
-    idleSessionTtlMs: 600_000,
-    parkSettleMs: 50,
-    keepAliveMs: 1_000,
-    longDecodeContinuations: 3,
-    warmup: false,
-    quotaTtlMs: 60_000,
-    engineMode: 'native',
-    mirrorNativeSteps: true,
-    visibleModels: [],
-    configVersion: 2,
-  })
-
-  assert.ok(includedRegistry, 'mirror registry should be included')
-  // Custom PTC preset without `agentPreset === 'ptc'`, delivered in DSH 0.4's `{ agent, source }` payload
-  const agent = {
-    model: { current: () => ({ provider: 'antigravity' }) },
-    session: { header: { agentPreset: 'custom-code-mode' } },
+  const stopCalls = []
+  const origStopSessions = AntigravityRuntime.prototype.stopSessions
+  AntigravityRuntime.prototype.stopSessions = async function (ids, keepPersisted) {
+    stopCalls.push({ ids: [...ids], keepPersisted })
+    return origStopSessions.call(this, ids, keepPersisted)
   }
-  emit('agent/created', { agent, source: 'startup' })
 
-  insideGetAll = true
-  assert.deepEqual(includedRegistry.getAll(agent), [], 'hidden when agent root has run_code (unwrapped from { agent } payload)')
-  insideGetAll = false
+  try {
+    const home = tempHome('agy-index-')
+    apply(ctx, {
+      provider: 'antigravity',
+      displayName: 'Antigravity',
+      command: process.execPath,
+      home,
+      accounts: [],
+      contextWindow: 0,
+      defaultEffort: 'high',
+      autoPatch: false,
+      patchScript: join(home, 'missing.py'),
+      maxLiveSessions: 8,
+      idleSessionTtlMs: 600_000,
+      parkSettleMs: 50,
+      keepAliveMs: 1_000,
+      longDecodeContinuations: 3,
+      warmup: false,
+      quotaTtlMs: 60_000,
+      engineMode: 'native',
+      mirrorNativeSteps: true,
+      visibleModels: [],
+      configVersion: 2,
+    })
 
-  // Preset switches to standard root -> tools/change refreshes cached PTC state
-  hasRunCode = false
-  emit('tools/change')
-  insideGetAll = true
-  assert.equal(includedRegistry.getAll(agent).length, 1, 're-exposed when root switches away from PTC')
-  insideGetAll = false
+    assert.ok(includedRegistry, 'mirror registry should be included')
+    // Pre-existing agent discovered via agents.list()
+    insideGetAll = true
+    assert.deepEqual(includedRegistry.getAll(existingAgent), [], 'pre-existing PTC agent discovered via agents.list()')
+    insideGetAll = false
 
-  // Disposing with a distinct `{ agent }` wrapper must remove the tracked agent so no leak or re-probe occurs
-  emit('agent/disposed', { agent })
-  const countBefore = probedScopes.length
-  emit('tools/change')
-  assert.equal(probedScopes.length, countBefore, 'disposed agent must not be retained or re-probed on tools/change')
+    // Custom PTC preset without `agentPreset === 'ptc'`, delivered in DSH 0.4's `{ agent, source }` payload
+    const agent = {
+      model: { current: () => ({ provider: 'antigravity' }) },
+      session: { header: { agentPreset: 'custom-code-mode' } },
+    }
+    emit('agent/created', { agent, source: 'startup' })
 
-  // Verify workspace/session-stop & workspace/session-deleted listeners are wired and accept { sessionIds }
-  assert.ok(listeners.get('workspace/session-stop')?.size >= 1, 'workspace/session-stop listener should be registered')
-  assert.ok(listeners.get('workspace/session-deleted')?.size >= 1, 'workspace/session-deleted listener should be registered')
-  for (const fn of listeners.get('workspace/session-stop') ?? []) await fn({ sessionIds: ['sess-wired'] })
-  for (const fn of listeners.get('workspace/session-deleted') ?? []) await fn({ sessionIds: ['sess-wired'] })
+    insideGetAll = true
+    assert.deepEqual(includedRegistry.getAll(agent), [], 'hidden when agent root has run_code (unwrapped from { agent } payload)')
+    insideGetAll = false
 
-  // Cleanup
-  for (const fn of cleanups) {
-    if (typeof fn === 'function') void fn()
+    // Preset switches to standard root -> tools/change refreshes cached PTC state
+    hasRunCode = false
+    emit('tools/change')
+    insideGetAll = true
+    assert.equal(includedRegistry.getAll(agent).length, 1, 're-exposed when root switches away from PTC')
+    insideGetAll = false
+
+    // Stale cached `false` must be cleared when tools.get throws so `agentPreset === 'ptc'` fails closed
+    const ptcHeaderAgent = {
+      model: { current: () => ({ provider: 'antigravity' }) },
+      session: { header: { agentPreset: 'ptc' } },
+    }
+    emit('agent/created', { agent: ptcHeaderAgent, source: 'startup' })
+    insideGetAll = true
+    assert.equal(includedRegistry.getAll(ptcHeaderAgent).length, 1)
+    insideGetAll = false
+    throwOnToolsGet = true
+    emit('agent-preset/selected', 'sess-1', 'ptc')
+    insideGetAll = true
+    assert.deepEqual(includedRegistry.getAll(ptcHeaderAgent), [], 'failed probe drops stale false so ptc header fallback hides agy_native')
+    insideGetAll = false
+    throwOnToolsGet = false
+
+    // Disposing with a distinct `{ agent }` wrapper must remove the tracked agent so no leak or re-probe occurs
+    emit('agent/disposed', { agent })
+    emit('agent/disposed', { agent: existingAgent })
+    emit('agent/disposed', { agent: ptcHeaderAgent })
+    const countBefore = probedScopes.length
+    emit('tools/change')
+    assert.equal(probedScopes.length, countBefore, 'disposed agents must not be retained or re-probed on tools/change')
+
+    // Verify workspace/session-stop, workspace/session-archived, and workspace/session-deleted wiring & keepPersisted flags
+    assert.ok(listeners.get('workspace/session-stop')?.size >= 1, 'workspace/session-stop listener should be registered')
+    assert.ok(listeners.get('workspace/session-archived')?.size >= 1, 'workspace/session-archived listener should be registered')
+    assert.ok(listeners.get('workspace/session-deleted')?.size >= 1, 'workspace/session-deleted listener should be registered')
+    for (const fn of listeners.get('workspace/session-stop') ?? []) await fn({ sessionIds: ['sess-wired'] })
+    for (const fn of listeners.get('workspace/session-stop') ?? []) await fn({ sessionId: 'sess-legacy-03' })
+    for (const fn of listeners.get('workspace/session-archived') ?? []) await fn({ sessionId: 'sess-archived-idle' })
+    for (const fn of listeners.get('workspace/session-deleted') ?? []) await fn({ sessionIds: ['sess-wired'] })
+    assert.deepEqual(stopCalls, [
+      { ids: ['sess-wired'], keepPersisted: true },
+      { ids: ['sess-legacy-03'], keepPersisted: true },
+      { ids: ['sess-archived-idle'], keepPersisted: true },
+      { ids: ['sess-wired'], keepPersisted: false },
+    ])
+
+    // Cleanup in reverse LIFO order and verify listeners are detached
+    for (const fn of [...cleanups].reverse()) {
+      if (typeof fn === 'function') await fn()
+    }
+    const probesAfterDispose = probedScopes.length
+    emit('tools/change')
+    assert.equal(probedScopes.length, probesAfterDispose, 'disposed listeners must stop probing')
+  } finally {
+    AntigravityRuntime.prototype.stopSessions = origStopSessions
   }
 })
 
@@ -430,23 +498,62 @@ test('AntigravityAdapter.imageRequestPricing prices Gemini, Claude, offloaded, u
   assert.ok(claudePrices[1].visualTokens > 1000 && claudePrices[1].visualTokens <= 1600)
   assert.equal(claudePrices[2].visualTokens, 1600)
 
-  // Cached pricing instance must observe live attachment capability changes
-  canRead = false
-  assert.deepEqual(geminiPricing.priceImages([
-    { type: 'image', attachment: { attachmentId: 'img-live-toggle', width: 1024, height: 768 } },
-  ]), [
-    { visualTokens: 0, text: formatUnavailableImagePlaceholder('img-live-toggle') },
+  // Huge finite dimensions must clamp cleanly instead of overflowing to Infinity
+  const hugePrices = geminiPricing.priceImages([
+    { type: 'image', attachment: { attachmentId: 'sha256:1111222233334444', width: 1e160, height: 1e160 } },
   ])
+  assert.ok(Number.isFinite(hugePrices[0].visualTokens) && hugePrices[0].visualTokens > 0 && hugePrices[0].visualTokens <= 65_536)
 
-  // When attachments service is unavailable, retained images price as unavailable placeholder text
-  const unavailablePricing = adapter.imageRequestPricing('antigravity', 'gemini-4-neon')
-  assert.deepEqual(unavailablePricing.priceImages([
-    { type: 'image', attachment: { attachmentId: 'img-u1', width: 1024, height: 768 } },
-    { type: 'image', offloaded: true, attachment: { attachmentId: 'img-u2', width: 1024, height: 768 } },
+  // Cached pricing instance must observe live attachment capability changes and match LlmRuntime textOnlyImageText
+  canRead = false
+  const liveRef = { attachmentId: 'sha256:abcdef0123456789', width: 1024, height: 768, mediaType: 'image/png', bytes: 100 }
+  const projected = projectImagesForTextModel([{ role: 'user', content: [{ type: 'image', attachment: liveRef }] }])
+  assert.deepEqual(geminiPricing.priceImages([
+    { type: 'image', attachment: liveRef },
   ]), [
-    { visualTokens: 0, text: formatUnavailableImagePlaceholder('img-u1') },
-    { visualTokens: 0, text: formatImagePlaceholder('img-u2', true) },
+    { visualTokens: 0, text: textOnlyImageText(liveRef) },
   ])
+  assert.equal(geminiPricing.priceImages([{ type: 'image', attachment: liveRef }])[0].text, projected[0].content[0].text)
+
+  // When attachments service is unavailable, both retained and offloaded images match textOnlyImageText
+  const unavailablePricing = adapter.imageRequestPricing('antigravity', 'gemini-4-neon')
+  const u1Ref = { attachmentId: 'sha256:aaaa1111bbbb2222', width: 1024, height: 768, mediaType: 'image/png', bytes: 100 }
+  const u2Ref = { attachmentId: 'sha256:cccc3333dddd4444', width: 1024, height: 768, mediaType: 'image/png', bytes: 100 }
+  assert.deepEqual(unavailablePricing.priceImages([
+    { type: 'image', attachment: u1Ref },
+    { type: 'image', offloaded: true, attachment: u2Ref },
+  ]), [
+    { visualTokens: 0, text: textOnlyImageText(u1Ref) },
+    { visualTokens: 0, text: textOnlyImageText(u2Ref) },
+  ])
+})
+
+test('unreadable image attachment on main prompt degrades to unavailable placeholder instead of aborting stream', async () => {
+  const harness = createMockAcpHarness({
+    onPrompt: ({ update, resolve }) => {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'handled' } })
+      resolve({ stopReason: 'end_turn' })
+    },
+  })
+  const runtime = makeRuntime(harness, {
+    canReadImages: () => true,
+    readImage: async () => { throw new Error('ENOENT: image missing') },
+  })
+  const chunks = []
+  for await (const chunk of runtime.stream({
+    sessionId: 'sess-unreadable-img',
+    model: 'gemini-4-neon',
+    messages: [{
+      id: 'u-bad-img',
+      role: 'user',
+      content: [{ type: 'image', attachment: { attachmentId: 'att-missing', width: 256, height: 256 } }],
+    }],
+  })) {
+    chunks.push(chunk)
+  }
+  assert.equal(harness.prompts.length, 1)
+  assert.ok(harness.prompts[0].prompt.some(b => b.type === 'text' && b.text.includes(formatUnavailableImagePlaceholder('att-missing'))))
+  assert.equal(chunks.at(-1)?.reason?.kind, 'stop')
 })
 
 // 5. workspace/session-stop & workspace/session-deleted cleanup
@@ -633,26 +740,140 @@ test('stopSessions(keepPersisted=true) during active turn, in-flight session/loa
   await imgRun
   assert.equal(harness.prompts.length, promptsBeforeImg, 'stopped request during readImage must never call session/prompt')
   assert.equal(imgChunks.at(-1)?.reason?.kind, 'aborted')
+
+  // Case E: stopSessions(keepPersisted=false) while a second stream is queued on the mutex
+  // must abort the queued waiter without starting a new session or resurrecting session-index.json
+  let releaseFirstTurn
+  const queuedHarness = createMockAcpHarness({
+    onPrompt: ({ prompt, update, resolve }) => {
+      const text = prompt.map(b => b.text ?? '').join('')
+      if (text.includes('HOLD_MUTEX')) {
+        releaseFirstTurn = resolve
+        return
+      }
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } })
+      resolve({ stopReason: 'end_turn' })
+    },
+    onCancel: () => {
+      releaseFirstTurn?.({ stopReason: 'cancelled' })
+      releaseFirstTurn = undefined
+    },
+  })
+  const queuedRt = makeRuntime(queuedHarness)
+  const queuedIndex = join(queuedRt.testHome, 'session-index.json')
+  const firstIter = queuedRt.stream({
+    sessionId: 'sess-queued-del',
+    model: 'gemini-4-neon',
+    messages: [{ id: 'q1', role: 'user', content: [{ type: 'text', text: 'HOLD_MUTEX' }] }],
+  })[Symbol.asyncIterator]()
+  const firstP = firstIter.next().catch(err => ({ caught: err }))
+  await waitUntil(() => queuedHarness.prompts.length >= 1, 'first turn holding mutex')
+
+  // Start second stream for the same session while the first still holds the mutex
+  const queuedChunks = []
+  const secondP = (async () => {
+    for await (const chunk of queuedRt.stream({
+      sessionId: 'sess-queued-del',
+      model: 'gemini-4-neon',
+      messages: [{ id: 'q2', role: 'user', content: [{ type: 'text', text: 'SHOULD_NOT_RUN' }] }],
+    })) {
+      queuedChunks.push(chunk)
+    }
+  })()
+  await new Promise(r => setTimeout(r, 25))
+  await queuedRt.stopSessions(['sess-queued-del'], false)
+  const firstRes = await firstP
+  await secondP
+  assert.equal(firstRes.caught?.code, 'ABORTED')
+  assert.equal(queuedChunks.at(-1)?.reason?.kind, 'aborted')
+  assert.equal(queuedHarness.prompts.length, 1, 'queued stream after delete must never send a new prompt')
+  assert.equal(existsSync(queuedIndex) && readFileSync(queuedIndex, 'utf8').includes('sess-queued-del'), false)
+
+  // Case F: pumpStep stopped during parkSettleMs or before max_tokens continuation
+  // must abort with ABORTED instead of emitting tool-calls or calling continuePrompt
+  const parkTurn = new AcpTurn('t-park')
+  parkTurn.park('read', { file_path: 'a.txt' })
+  let stoppedFlag = false
+  const parkChunks = []
+  let parkErr
+  const parkRun = (async () => {
+    try {
+      for await (const c of pumpStep(parkTurn, {
+        parkSettleMs: 120,
+        maxContinuations: 2,
+        isStopped: () => stoppedFlag,
+        continuePrompt: async () => { throw new Error('must not continue') },
+        cancel: () => {},
+        recordUsage: () => {},
+      }, undefined)) {
+        parkChunks.push(c)
+      }
+    } catch (e) {
+      parkErr = e
+    }
+  })()
+  await new Promise(r => setTimeout(r, 20))
+  stoppedFlag = true
+  parkTurn.abandon('The session was stopped.')
+  parkTurn.pushError(Object.assign(new Error('The session was stopped.'), { code: 'ABORTED' }))
+  await parkRun
+  assert.equal(parkErr?.code, 'ABORTED', 'stop during parkSettleMs must throw ABORTED')
+  assert.equal(parkChunks.some(c => c.type === 'finish' && c.reason?.kind === 'tool-calls'), false, 'must not emit tool-calls after stop')
+
+  const contTurn = new AcpTurn('t-cont')
+  contTurn.events.push({ kind: 'text', text: 'partial' })
+  contTurn.pushDone({ stopReason: 'max_tokens' })
+  let contCalled = 0
+  let contStopped = false
+  let contErr
+  try {
+    for await (const c of pumpStep(contTurn, {
+      parkSettleMs: 20,
+      maxContinuations: 2,
+      isStopped: () => contStopped,
+      continuePrompt: async () => { contCalled++; return { stopReason: 'end_turn' } },
+      cancel: () => {},
+      recordUsage: () => {},
+    }, undefined)) {
+      if (c.type === 'text-delta') {
+        contStopped = true
+        contTurn.abandon('The session was stopped.')
+        contTurn.pushError(Object.assign(new Error('The session was stopped.'), { code: 'ABORTED' }))
+      }
+    }
+  } catch (e) {
+    contErr = e
+  }
+  assert.equal(contErr?.code, 'ABORTED', 'stop before max_tokens continuation must throw ABORTED')
+  assert.equal(contCalled, 0, 'continuePrompt must never run after session stop')
 })
 
 // 6. renderFullToolContracts deterministic lexicographic ordering
 test('renderFullToolContracts produces identical output regardless of input tool order', () => {
   const bigDesc = 'x'.repeat(1_600)
-  const makeTool = (name) => ({
+  const makeTool = (name, extra = {}) => ({
     name,
     description: `${name}: ${bigDesc}`,
     parameters: {
       type: 'object',
       properties: { target: { type: 'string', description: `target for ${name}` } },
     },
+    ...extra,
   })
   const a = makeTool('alpha_tool')
   const b = makeTool('middle_tool')
   const c = makeTool('zeta_tool')
+  const deferred = makeTool('aaa_deferred', { deferLoading: true })
+  const small = { name: 'bbb_small', description: 'short', parameters: { type: 'object', properties: {} } }
 
-  const out1 = renderFullToolContracts([c, a, b], 1_350)
-  const out2 = renderFullToolContracts([b, c, a], 1_350)
+  const input1 = [c, deferred, a, small, b]
+  const input2 = [b, small, c, a, deferred]
+  const out1 = renderFullToolContracts(input1, 1_350)
+  const out2 = renderFullToolContracts(input2, 1_350)
   assert.equal(out1, out2)
+  assert.deepEqual(input1.map(t => t.name), ['zeta_tool', 'aaa_deferred', 'alpha_tool', 'bbb_small', 'middle_tool'], 'must not mutate caller array')
+  assert.equal(out1.includes('aaa_deferred'), false)
+  assert.equal(out1.includes('bbb_small'), false)
   assert.ok(out1.indexOf('### mcp_dsh_alpha_tool') < out1.indexOf('### mcp_dsh_middle_tool'))
   assert.ok(out1.indexOf('### mcp_dsh_middle_tool') < out1.indexOf('### mcp_dsh_zeta_tool'))
 })

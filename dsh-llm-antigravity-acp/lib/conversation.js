@@ -91,7 +91,14 @@ const UNMARKED_QUOTA_HEADS = [
     'individual quota reached. please upgrade your subscription to increase your limits.',
     'third-party quota reached. please switch to gemini models or upgrade your subscription to increase your limit.',
     'third-party quota reached. please switch to gemini models or upgrade your subscription to increase your limits.',
+    'third party quota reached. please switch to gemini models or upgrade your subscription to increase your limit.',
+    'third party quota reached. please switch to gemini models or upgrade your subscription to increase your limits.',
 ];
+const UNMARKED_RESET_PREFIXES = [
+    'resets in', 'resets after', 'resets at', 'resets on',
+    'reset in', 'reset after', 'reset at', 'reset on',
+];
+const UNMARKED_RESET_CLAUSE = /^resets?\s+(?:in|after|at|on)\b[^\n]{0,80}$/;
 /** Terminal safety-filter refusal notice emitted by agy 1.6.7+. */
 const CONTENT_SAFETY_HEAD = 'the response was blocked by content safety filters';
 const CONTENT_SAFETY_MESSAGE = 'The response was blocked by content safety filters.';
@@ -201,13 +208,17 @@ function classifyUnmarkedQuota(raw, text, final) {
         return undefined;
     let prefix = false;
     for (const head of UNMARKED_QUOTA_HEADS) {
+        const bare = head.endsWith('.') ? head.slice(0, -1) : head;
+        if (text === bare) {
+            return final ? { kind: 'error', code: 'QUOTA', message: raw.trim() } : { kind: 'hold' };
+        }
         if (text.startsWith(head)) {
             const tail = text.slice(head.length).trimStart();
-            const exact = tail.length === 0 || /^resets?\b/.test(tail);
+            const exact = tail.length === 0 || (UNMARKED_RESET_CLAUSE.test(tail) && !/\.\s+\S/.test(tail));
             if (exact) {
                 return final ? { kind: 'error', code: 'QUOTA', message: raw.trim() } : { kind: 'hold' };
             }
-            if (!final && ('resets'.startsWith(tail.trim()) || 'reset'.startsWith(tail.trim())))
+            if (!final && UNMARKED_RESET_PREFIXES.some(p => p.startsWith(tail)))
                 return { kind: 'hold' };
             return undefined;
         }
@@ -1320,7 +1331,16 @@ export async function* pumpStep(turn, host, signal) {
         emittedVisibleText = true;
         yield* append('text', text);
     };
+    const isStopped = () => turn.abandoned || host.isStopped?.() === true;
+    const throwStopped = function* () {
+        heldZeroThoughtText = '';
+        turn.finished = true;
+        yield* close();
+        throw turn.promptError ?? new LlmError(labeled('ABORTED', 'The session was stopped.'), 'ABORTED');
+    };
     for (;;) {
+        if (isStopped())
+            yield* throwStopped();
         const hasVisibleOrHeldText = emittedVisibleText || heldZeroThoughtText.length > 0;
         const quietCommitMs = (turn.mirrorNativeTools
             && hasVisibleOrHeldText
@@ -1332,6 +1352,8 @@ export async function* pumpStep(turn, host, signal) {
             && host.backgroundQuietCommitMs !== undefined
             && host.backgroundQuietCommitMs > 0) ? host.backgroundQuietCommitMs : undefined;
         const ready = await turn.events.wait(signal, quietCommitMs);
+        if (isStopped())
+            yield* throwStopped();
         if (!ready) {
             if (signal?.aborted === true || quietCommitMs === undefined) {
                 host.cancel();
@@ -1367,6 +1389,8 @@ export async function* pumpStep(turn, host, signal) {
             if (host.verifyEndTurn !== undefined) {
                 const hadZeroThoughtHold = heldZeroThoughtText.length > 0 && !sawStepThought && !emittedVisibleText;
                 const verdict = await host.verifyEndTurn(hadZeroThoughtHold);
+                if (isStopped())
+                    yield* throwStopped();
                 if (Boolean(signal?.aborted)) {
                     host.cancel();
                     turn.abandon('The harness cancelled this request.');
@@ -1395,6 +1419,8 @@ export async function* pumpStep(turn, host, signal) {
             }
             yield* flushHeldText();
             yield* close();
+            if (isStopped())
+                yield* throwStopped();
             // Re-check after yield boundaries in case ACP sent `end_turn` or new output while yielding.
             if (turn.events.size > 0 || turn.promptEnded || turn.finished || turn.steerHandedOff) {
                 continue;
@@ -1406,6 +1432,8 @@ export async function* pumpStep(turn, host, signal) {
             yield { type: 'tool-call-delta', index: blockIndex, id: waitCall.id, name: NATIVE_MIRROR_TOOL_NAME, argumentsDelta: waitCall.argumentsJson };
             yield { type: 'block-end', index: blockIndex, block: { type: 'tool-call', id: waitCall.id, name: NATIVE_MIRROR_TOOL_NAME, arguments: waitCall.argumentsJson } };
             const stepSample = await host.consumeStepUsage?.({ final: false });
+            if (isStopped())
+                yield* throwStopped();
             if (stepSample !== undefined) {
                 const usage = toTokenUsage(stepSample.usage, stepSample.calls, stepSample.decodeMs);
                 if (usage !== undefined)
@@ -1462,6 +1490,8 @@ export async function* pumpStep(turn, host, signal) {
                 // Parallel calls of one model response arrive within a short window;
                 // stop immediately if a thought/text/done event marks the next step.
                 while (await turn.events.wait(signal, host.parkSettleMs)) {
+                    if (isStopped())
+                        yield* throwStopped();
                     const next = turn.events.peek();
                     if (next?.kind !== 'park' && next?.kind !== 'native-tool')
                         break;
@@ -1470,6 +1500,8 @@ export async function* pumpStep(turn, host, signal) {
                         continue;
                     batch.push(next);
                 }
+                if (isStopped())
+                    yield* throwStopped();
                 // Re-filter after the `parkSettleMs` window in case a steer handoff armed
                 // while waiting for sibling calls; real parked MCP calls still proceed.
                 const effectiveBatch = turn.steerHandedOff
@@ -1501,6 +1533,8 @@ export async function* pumpStep(turn, host, signal) {
                     }
                 }
                 const stepSample = await host.consumeStepUsage?.({ final: false });
+                if (isStopped())
+                    yield* throwStopped();
                 if (stepSample !== undefined) {
                     const usage = toTokenUsage(stepSample.usage, stepSample.calls, stepSample.decodeMs);
                     if (usage !== undefined)
@@ -1511,6 +1545,8 @@ export async function* pumpStep(turn, host, signal) {
                 return;
             }
             case 'done': {
+                if (isStopped())
+                    yield* throwStopped();
                 if (turn.agentFailure !== undefined) {
                     heldZeroThoughtText = '';
                     turn.finished = true;
@@ -1521,6 +1557,8 @@ export async function* pumpStep(turn, host, signal) {
                 const steerYield = turn.steerHandedOff && signal?.aborted !== true;
                 if (!steerYield && stop === 'max_tokens' && turn.continuations < host.maxContinuations) {
                     yield* flushHeldText();
+                    if (isStopped())
+                        yield* throwStopped();
                     turn.continuations++;
                     turn.promptEnded = false;
                     void host.continuePrompt().then(result => turn.pushDone(result), (error) => turn.pushError(error instanceof Error ? error : new Error(String(error))));
@@ -1531,6 +1569,8 @@ export async function* pumpStep(turn, host, signal) {
                     const maxPermCont = host.maxPermissionContinuations ?? MAX_PERMISSION_CONTINUATIONS;
                     if (host.continueAfterPermissionDenial !== undefined && turn.permissionContinuations < maxPermCont) {
                         yield* flushHeldText();
+                        if (isStopped())
+                            yield* throwStopped();
                         turn.permissionContinuations++;
                         turn.promptEnded = false;
                         void host.continueAfterPermissionDenial(denials).then(result => turn.pushDone(result), (error) => turn.pushError(error instanceof Error ? error : new Error(String(error))));
@@ -1541,6 +1581,8 @@ export async function* pumpStep(turn, host, signal) {
                     const extras = turn.pendingSteerBlocks.splice(0);
                     if (host.continueWithExtras !== undefined && turn.steerContinuations < MAX_STEER_CONTINUATIONS) {
                         yield* flushHeldText();
+                        if (isStopped())
+                            yield* throwStopped();
                         turn.steerContinuations++;
                         turn.promptEnded = false;
                         void host.continueWithExtras(extras).then(result => turn.pushDone(result), (error) => turn.pushError(error instanceof Error ? error : new Error(String(error))));
@@ -1549,7 +1591,10 @@ export async function* pumpStep(turn, host, signal) {
                 }
                 if (!steerYield && stop === 'end_turn' && host.verifyEndTurn !== undefined) {
                     const hadZeroThoughtHold = !sawStepThought && heldZeroThoughtText.length > 0 && !emittedVisibleText;
-                    if (await host.verifyEndTurn(hadZeroThoughtHold) === 'degrade') {
+                    const verdict = await host.verifyEndTurn(hadZeroThoughtHold);
+                    if (isStopped())
+                        yield* throwStopped();
+                    if (verdict === 'degrade') {
                         // The degraded answer is discarded: held text never reaches the
                         // transcript, and the step fails so the harness re-asks the same
                         // request. Reasoning already streamed stays.
@@ -1560,6 +1605,8 @@ export async function* pumpStep(turn, host, signal) {
                     }
                 }
                 yield* flushHeldText();
+                if (isStopped())
+                    yield* throwStopped();
                 if (!steerYield && stop === 'end_turn' && !turn.produced && turn.lastNativeDenial !== undefined) {
                     const d = turn.lastNativeDenial;
                     const fallback = `Operation refused by DSH sandbox policy (${d.sandboxMode}): ${d.tool} (${d.reason}).`;
@@ -1572,6 +1619,8 @@ export async function* pumpStep(turn, host, signal) {
                 const calls = turn.toolSteps + turn.continuations + turn.permissionContinuations + turn.steerContinuations + 1;
                 host.recordUsage(event.result.usage, calls);
                 const finalSample = await host.consumeStepUsage?.({ final: !steerYield });
+                if (isStopped())
+                    yield* throwStopped();
                 let usage;
                 if (finalSample !== undefined) {
                     usage = toTokenUsage(finalSample.usage, finalSample.calls, finalSample.decodeMs);

@@ -167,19 +167,29 @@ function scopeMatchesProvider(scope, provider) {
         return true;
     if (typeof scope !== 'object')
         return false;
-    const modelApi = scope.model;
-    if (typeof modelApi?.current !== 'function')
+    try {
+        const modelApi = scope.model;
+        if (typeof modelApi?.current !== 'function')
+            return false;
+        return modelApi.current()?.provider === provider;
+    }
+    catch {
         return false;
-    return modelApi.current()?.provider === provider;
+    }
 }
 function scopeIsPtc(scope, resolveScopePtc) {
     if (scope === undefined || scope === null || typeof scope !== 'object')
         return false;
-    const resolved = resolveScopePtc?.(scope);
-    if (resolved !== undefined)
-        return resolved;
-    const header = scope.session?.header;
-    return header?.agentPreset === 'ptc';
+    try {
+        const resolved = resolveScopePtc?.(scope);
+        if (resolved !== undefined)
+            return resolved;
+        const header = scope.session?.header;
+        return header?.agentPreset === 'ptc';
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * Create a scoped tool source for `ctx.tools.include()` that exposes

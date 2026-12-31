@@ -2,6 +2,13 @@
 
 把本机已登录的 Google Antigravity CLI（`agy`）作为 DeepSeek Harness 的一级模型 provider 接入。模型出现在输入框右下角的模型选择器里，与 DeepSeek、GLM 等直连 provider 同级使用。DSH 和 CLI 分别管理自己的上下文压缩。
 
+**0.4.15**：
+- **补齐同步图片计价器（`LlmAdapter.imageRequestPricing()`）与读图容错**：适配 DSH `0.4.x` 的 `TokenMeter` 与 `@deepseek-ai/dsh-spill-policy`，按 Gemini 分块 / Claude 像素口径估算保留图片 token（并对极端尺寸做有限上限收敛），卸载图片与无附件能力路径分别对齐 `[image <id> (offloaded)]` 及宿主 `textOnlyImageText`；主提示路径统一改走容错 `safeReadImage`，损坏或缺失附件时降级占位而不再中断整轮请求。
+- **识别第三方模型硬配额与内容安全拦截**：识别 `agy >= 1.5.32` 的 `Third-party / Third party quota reached...`（带/不带 `⚠` 标记及重置短语）为 `QUOTA` 立即冷却对应池并切号，收紧重置短语判定避免误伤正文引述；识别 `agy >= 1.6.7` 的 `The response was blocked by content safety filters.` 为不可重试 `CONTENT_REFUSED`（标签 `[内容被拒绝]`），直接止损不冷却、不切号。
+- **隔离 DSH `0.4.1` 默认 PTC 模式下的 `agy_native` 镜像工具**：在 `ctx.tools.getAll()` 外部经 `agents.list()`、`agent/created` / `agent/disposed`、`tools/change` 与 `agent-preset/selected` 预探测 `run_code` 根注册表并隐藏 PTC 作用域中的 `agy_native`（探针异常时清理陈旧缓存以回落会话元数据，不破坏标准模式与全局 UI 回放）。
+- **归档 / 停止 / 删除会话即时清理 ACP 进程与映射**：监听 `workspace/session-stop`、`workspace/session-archived`（保留 `session-index.json` 以支持反归档续接）与 `workspace/session-deleted`（彻底清除映射），在全链路异步边界与 `pumpStep` 停靠/续发回调补齐所有权、停止代际与不可重试 `ABORTED` 守卫，防止停止后的活跃流或排队请求复活会话。
+- **稳定化工具契约顺序**：`renderFullToolContracts()` 按工具名码点序稳定排序后再渲染，减少冷重启后因插件注册顺序波动带来的提示词前缀漂移。
+
 **0.4.14**：允许插件在 DSH `0.4.0-rc.1` 起的 0.4 系列加载，保留原有 0.2 / 0.3 兼容范围。
 
 **0.4.13**：

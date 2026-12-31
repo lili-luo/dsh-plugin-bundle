@@ -215,17 +215,25 @@ export function createNativeMirrorTool(
 function scopeMatchesProvider(scope: unknown, provider: string): boolean {
   if (scope === undefined || scope === null) return true
   if (typeof scope !== 'object') return false
-  const modelApi = (scope as { model?: { current?: () => { provider?: unknown } | undefined } }).model
-  if (typeof modelApi?.current !== 'function') return false
-  return modelApi.current()?.provider === provider
+  try {
+    const modelApi = (scope as { model?: { current?: () => { provider?: unknown } | undefined } }).model
+    if (typeof modelApi?.current !== 'function') return false
+    return modelApi.current()?.provider === provider
+  } catch {
+    return false
+  }
 }
 
 function scopeIsPtc(scope: unknown, resolveScopePtc?: (scope: object) => boolean | undefined): boolean {
   if (scope === undefined || scope === null || typeof scope !== 'object') return false
-  const resolved = resolveScopePtc?.(scope)
-  if (resolved !== undefined) return resolved
-  const header = (scope as { session?: { header?: { agentPreset?: unknown } } }).session?.header
-  return header?.agentPreset === 'ptc'
+  try {
+    const resolved = resolveScopePtc?.(scope)
+    if (resolved !== undefined) return resolved
+    const header = (scope as { session?: { header?: { agentPreset?: unknown } } }).session?.header
+    return header?.agentPreset === 'ptc'
+  } catch {
+    return false
+  }
 }
 
 /**

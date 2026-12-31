@@ -164,6 +164,8 @@ export class AntigravityRuntime {
     gateMutex = new KeyedMutex();
     /** Re-answer budget of each conversation's current user turn; survives ACP session replacement. */
     turnBudgets = new WeakMap();
+    /** Monotonic per-session stop counter; prevents queued stream waiters from starting after a stop/delete. */
+    sessionStopGen = new Map();
     fingerprints = new RunFingerprintCache();
     sweeper;
     lastTurn;
@@ -2018,6 +2020,17 @@ export class AntigravityRuntime {
         const idSet = new Set(sessionIds.filter(id => id.length > 0));
         if (idSet.size === 0)
             return;
+        for (const id of idSet) {
+            this.sessionStopGen.set(id, (this.sessionStopGen.get(id) ?? 0) + 1);
+        }
+        if (this.sessionStopGen.size > 4_096) {
+            for (const oldKey of this.sessionStopGen.keys()) {
+                if (this.sessionStopGen.size <= 2_048)
+                    break;
+                if (!idSet.has(oldKey))
+                    this.sessionStopGen.delete(oldKey);
+            }
+        }
         if (!keepPersisted) {
             for (const id of idSet)
                 this.sessions.forget(id);
@@ -2284,6 +2297,7 @@ export class AntigravityRuntime {
         const purpose = declaredPurpose !== undefined && declaredPurpose.length > 0 ? declaredPurpose : MAIN_PURPOSE;
         const scope = options.sessionId ?? `anon-${randomBytes(6).toString('hex')}`;
         const key = `${scope}|${purpose}`;
+        const startStopGen = options.sessionId !== undefined ? (this.sessionStopGen.get(options.sessionId) ?? 0) : 0;
         const release = await this.mutex.acquire(key);
         const family = familyForModel(options.model);
         const cooldownKey = /argon/i.test(options.model) ? 'argon' : family;
@@ -2292,6 +2306,10 @@ export class AntigravityRuntime {
         let conv;
         let emitted = false;
         try {
+            if (options.sessionId !== undefined && (this.sessionStopGen.get(options.sessionId) ?? 0) !== startStopGen) {
+                yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'The session was stopped.', code: 'ABORTED' } } };
+                return;
+            }
             conv = await this.acquireConversation(key, purpose, options.sessionId);
             conv.lastUsed = Date.now();
             for (;;) {
@@ -2336,11 +2354,15 @@ export class AntigravityRuntime {
                     return;
                 }
                 catch (error) {
+                    const ownCode = typeof error?.code === 'string'
+                        ? error.code
+                        : undefined;
                     if (!this.isOwned(conv)) {
-                        throw error instanceof LlmError && error.code === 'ABORTED' ? error : this.stoppedError(true);
+                        throw error instanceof LlmError && ownCode === 'ABORTED' ? error : this.stoppedError(true);
                     }
                     // Bad requests, aborts, and content safety refusals are not account failures, even if text mentions quota.
-                    if (error instanceof LlmError && (error.code === 'INVALID_REQUEST' || error.code === 'ACP_SESSION_REBUILD' || error.code === 'CONTENT_REFUSED' || error.code === 'ABORTED'))
+                    if (!(error instanceof InterruptedNativeAction)
+                        && (ownCode === 'INVALID_REQUEST' || ownCode === 'ACP_SESSION_REBUILD' || ownCode === 'CONTENT_REFUSED' || ownCode === 'ABORTED'))
                         throw error;
                     if (error instanceof InterruptedNativeAction) {
                         if (failureCode(error.failure) === 'INVALID_REQUEST') {
@@ -2897,10 +2919,10 @@ export class AntigravityRuntime {
             : LOCKED_REPLAY_BUDGET_BYTES;
         let blocks;
         if (plan.rebuild) {
-            blocks = await replayPrompt(plan.history, plan.input, this.host.readImage, replayBudget, promptCloak);
+            blocks = await replayPrompt(plan.history, plan.input, this.safeReadImage, replayBudget, promptCloak);
         }
         else {
-            blocks = await inputPrompt(plan.input, this.host.readImage, { omitPureToolUpdates: true, cloak: promptCloak });
+            blocks = await inputPrompt(plan.input, this.safeReadImage, { omitPureToolUpdates: true, cloak: promptCloak });
             const toolDelta = consumeToolDelta(conv, tools);
             if (toolDelta.length > 0)
                 blocks.unshift({ type: 'text', text: `${toolDelta}\n\n` });
@@ -2990,7 +3012,7 @@ export class AntigravityRuntime {
                 const replayBudget = slot.preflight?.unlock.status === 'unlocked'
                     ? UNLOCKED_REPLAY_BUDGET_BYTES
                     : LOCKED_REPLAY_BUDGET_BYTES;
-                blocks = await replayPrompt(plan.history, plan.input, this.host.readImage, replayBudget, promptCloak);
+                blocks = await replayPrompt(plan.history, plan.input, this.safeReadImage, replayBudget, promptCloak);
                 // A later replacement of this session must re-send the full replay, not the
                 // stale incremental input the replaced session was originally sent.
                 conv.reanswer.blocks = blocks;
@@ -3830,17 +3852,24 @@ export class AntigravityRuntime {
                 holdZeroThoughtText,
                 backgroundQuietCommitMs: this.host.backgroundQuietCommitMs ?? DEFAULT_BACKGROUND_QUIET_COMMIT_MS,
                 shouldCommitBackgroundWait: () => conv.backgroundSubagentActive,
+                isStopped: () => this.disposed || !this.isOwned(conv),
                 continuePrompt: () => {
+                    if (!this.isOwned(conv) || conv.sessionId === undefined)
+                        return Promise.reject(this.stoppedError(true));
                     const p = proc.prompt(conv.sessionId, [{ type: 'text', text: CONTINUE_PROMPT }]);
                     conv.promptSettled = Promise.allSettled([conv.promptSettled, p]).then(() => undefined);
                     return p;
                 },
                 continueAfterPermissionDenial: (denials) => {
+                    if (!this.isOwned(conv) || conv.sessionId === undefined)
+                        return Promise.reject(this.stoppedError(true));
                     const p = proc.prompt(conv.sessionId, [{ type: 'text', text: formatPermissionDenialContinuation(denials, conv.sessionCwd) }]);
                     conv.promptSettled = Promise.allSettled([conv.promptSettled, p]).then(() => undefined);
                     return p;
                 },
                 continueWithExtras: (blocks) => {
+                    if (!this.isOwned(conv) || conv.sessionId === undefined)
+                        return Promise.reject(this.stoppedError(true));
                     const p = proc.prompt(conv.sessionId, blocks);
                     conv.promptSettled = Promise.allSettled([conv.promptSettled, p]).then(() => undefined);
                     return p;
@@ -3850,13 +3879,16 @@ export class AntigravityRuntime {
                         proc.cancel(conv.sessionId);
                 },
                 recordUsage: (usage, steps) => {
+                    if (!this.isOwned(conv))
+                        return;
                     this.lastTurn = { model: options.model, effort, steps, ...usage !== undefined ? { usage } : {}, at: new Date().toISOString() };
                 },
                 verifyEndTurn: async () => {
-                    if (conv.purpose !== MAIN_PURPOSE || !isGemini4Flagship(options.model) || conv.sessionId === undefined) {
+                    const currentSessionId = conv.sessionId;
+                    if (!this.isOwned(conv) || conv.purpose !== MAIN_PURPOSE || !isGemini4Flagship(options.model) || currentSessionId === undefined) {
                         return 'ok';
                     }
-                    const dbPath = sessionDbPath(slot.layout.geminiDir, conv.sessionId);
+                    const dbPath = sessionDbPath(slot.layout.geminiDir, currentSessionId);
                     if (!existsSync(dbPath))
                         return 'ok';
                     if (this.usageSource(conv, dbPath) !== 'gen')
@@ -3867,6 +3899,8 @@ export class AntigravityRuntime {
                         isToolStep: false,
                         isInterceptable: false,
                     });
+                    if (!this.isOwned(conv) || conv.sessionId !== currentSessionId)
+                        return 'ok';
                     if (verdict?.degraded !== true)
                         return 'ok';
                     // A verdict outside the intervention level is recorded (the end-of-turn
@@ -3890,7 +3924,7 @@ export class AntigravityRuntime {
                 },
                 consumeStepUsage: async (sampleOptions) => {
                     const currentSessionId = conv.sessionId;
-                    if (currentSessionId === undefined)
+                    if (!this.isOwned(conv) || currentSessionId === undefined)
                         return undefined;
                     const dbPath = sessionDbPath(slot.layout.geminiDir, currentSessionId);
                     if (!existsSync(dbPath))
@@ -3902,9 +3936,11 @@ export class AntigravityRuntime {
                         let batch = readModelStepsAfter(dbPath, conv.usageCursor);
                         for (let attempt = 0; batch === undefined && attempt < 3; attempt++) {
                             await delay(25);
+                            if (!this.isOwned(conv) || conv.sessionId !== currentSessionId)
+                                return undefined;
                             batch = readModelStepsAfter(dbPath, conv.usageCursor);
                         }
-                        if (batch === undefined)
+                        if (batch === undefined || !this.isOwned(conv) || conv.sessionId !== currentSessionId)
                             return undefined;
                         conv.usageCursor = batch.maxIdx;
                         conv.health.observeStepBatchHealth(options.model, effort, batch);
@@ -3917,6 +3953,8 @@ export class AntigravityRuntime {
                     // end-of-turn check; reading again would only find an empty cursor.
                     if (!turn.hasStagedUsage()) {
                         await this.readGenStepSample(conv, turn, dbPath, options.model, effort, { isToolStep: false, isInterceptable: false });
+                        if (!this.isOwned(conv) || conv.sessionId !== currentSessionId)
+                            return undefined;
                     }
                     if (sampleOptions.final) {
                         // Last step of the ACP turn: the only point where a tail `gen_metadata`
@@ -3932,7 +3970,7 @@ export class AntigravityRuntime {
             }, options.signal)) {
                 if (chunk.type === 'block-end' && chunk.block.type === 'tool-call')
                     conv.issuedIds.add(chunk.block.id);
-                if (chunk.type === 'usage')
+                if (chunk.type === 'usage' && this.isOwned(conv))
                     this.noteUsage(slot, chunk.usage);
                 if (chunk.type === 'finish')
                     finishKind = chunk.reason.kind;
@@ -4094,12 +4132,13 @@ export class AntigravityRuntime {
                 : [];
             // Re-check abort, liveness, and ownership after async image resolution.
             if (Boolean(signal?.aborted)) {
-                if (conv.turn === turn && conv.process === proc && conv.sessionId === sessionId && !turn.abandoned) {
+                if (this.isOwned(conv) && conv.turn === turn && conv.process === proc && conv.sessionId === sessionId && !turn.abandoned) {
                     this.dropTurn(conv, 'The harness cancelled this request.');
                 }
                 return 'lost';
             }
             if (this.disposed
+                || !this.isOwned(conv)
                 || conv.turn !== turn
                 || conv.process !== proc
                 || conv.sessionId !== sessionId
@@ -4367,13 +4406,13 @@ export class AntigravityRuntime {
     isTurnLive(turn) {
         return !turn.finished && !turn.promptEnded;
     }
-    /** Fault-tolerant image resolver for steer prompts: logs and degrades to `[image ... unavailable]`. */
+    /** Fault-tolerant image resolver: logs and degrades to `[image ... unavailable]`. */
     safeReadImage = async (block) => {
         try {
             return await this.host.readImage(block);
         }
         catch (error) {
-            this.host.log.warn(`antigravity-acp: failed to read steered image ${block.attachment.attachmentId}: ${error instanceof Error ? error.message : String(error)}`);
+            this.host.log.warn(`antigravity-acp: failed to read image ${block.attachment.attachmentId}: ${error instanceof Error ? error.message : String(error)}`);
             return undefined;
         }
     };
@@ -4443,6 +4482,8 @@ export class AntigravityRuntime {
         return conv.turn === undefined && !conv.opening;
     }
     async afterStep(conv) {
+        if (!this.isOwned(conv))
+            return;
         conv.lastUsed = Date.now();
         const servedAccountId = conv.accountId;
         if (servedAccountId !== undefined) {

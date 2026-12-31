@@ -5,13 +5,13 @@
  * @module dsh-llm-antigravity-acp/adapter
  */
 
-import { LlmAdapter, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, resolveRetryPolicy, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions, ImageBlock, LlmImageRequestPrice, LlmImageRequestPricing,
   LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { EFFORT_NAMES, nearestEffort } from './catalog.ts'
-import { formatImagePlaceholder, formatUnavailableImagePlaceholder } from './history.ts'
+import { formatImagePlaceholder } from './history.ts'
 import type { AntigravityRuntime } from './runtime.ts'
 
 const CLAUDE_IMAGE_MAX_EDGE = 1_568
@@ -21,6 +21,7 @@ const GEMINI_SMALL_IMAGE_MAX_EDGE = 384
 const GEMINI_TILE_EDGE = 768
 const GEMINI_TOKENS_PER_TILE = 258
 const GEMINI_FALLBACK_IMAGE_TOKENS = 4 * GEMINI_TOKENS_PER_TILE
+const GEMINI_MAX_IMAGE_TOKENS = 65_536
 
 function estimateVisualTokens(model: string, width: unknown, height: unknown): number {
   const validDims = typeof width === 'number' && typeof height === 'number'
@@ -37,7 +38,9 @@ function estimateVisualTokens(model: string, width: unknown, height: unknown): n
   if (width <= GEMINI_SMALL_IMAGE_MAX_EDGE && height <= GEMINI_SMALL_IMAGE_MAX_EDGE) {
     return GEMINI_TOKENS_PER_TILE
   }
-  return Math.ceil(width / GEMINI_TILE_EDGE) * Math.ceil(height / GEMINI_TILE_EDGE) * GEMINI_TOKENS_PER_TILE
+  const tiles = Math.ceil(width / GEMINI_TILE_EDGE) * Math.ceil(height / GEMINI_TILE_EDGE)
+  if (!Number.isFinite(tiles)) return GEMINI_MAX_IMAGE_TOKENS
+  return Math.min(GEMINI_MAX_IMAGE_TOKENS, tiles * GEMINI_TOKENS_PER_TILE)
 }
 
 /** Only a guarded session rebuild is retryable; an ordinary INVALID_REQUEST is not. */
@@ -118,11 +121,11 @@ export class AntigravityAdapter extends LlmAdapter {
         const canReadImages = this.imageInput()
         return images.map((block) => {
           const ref = block.attachment
+          if (!canReadImages) {
+            return { visualTokens: 0, text: textOnlyImageText(ref) }
+          }
           if (block.offloaded === true) {
             return { visualTokens: 0, text: formatImagePlaceholder(ref.attachmentId, true) }
-          }
-          if (!canReadImages) {
-            return { visualTokens: 0, text: formatUnavailableImagePlaceholder(ref.attachmentId) }
           }
           return {
             visualTokens: estimateVisualTokens(model, ref.width, ref.height),
