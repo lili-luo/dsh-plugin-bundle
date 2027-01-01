@@ -714,12 +714,12 @@
     {
       "name": "dsh-llm-trae",
       "title": {
-        "en": "TRAE CN Model Provider (SOLO + CLI ACP)",
-        "zh": "TRAE CN 模型接入（SOLO + CLI ACP）"
+        "en": "TRAE CN Model Provider (Proxy + CLI ACP)",
+        "zh": "TRAE CN 模型接入（反代 + CLI ACP）"
       },
       "description": {
-        "en": "DeepSeek Harness primary model provider for TRAE China (trae-cn / trae.cn only): supports both direct TRAE CN SOLO streaming and official TRAE CLI ACP (native tools + DSH loopback MCP bridge), automatically detects subscription plans (Free / Lite / Pro / Pro+ / Ultra / Enterprise) to unlock or lock ACP, exposes composer-inline effort and context controls, multi-account pool scheduling, and optional daily check-in.",
-        "zh": "DSH 一级模型提供方（仅支持 TRAE 国内版 trae-cn / trae.cn）：支持 TRAE CN SOLO 直连与官方 TRAE CLI ACP（原生工具 + DSH 工具桥接）双引擎，自动检测账号套餐（Free / Lite / Pro / Pro+ / Ultra / Enterprise）并按套餐自动开放或锁定 ACP，对话框模型菜单直选思考强度与上下文，支持多账号池积分到期优先调度与可选每日签到。"
+        "en": "DeepSeek Harness primary model provider for TRAE China (trae-cn / trae.cn only): supports both Proxy mode and official TRAE CLI ACP (native tools + DSH loopback MCP bridge), automatically detects subscription plans (Free / Lite / Pro / Pro+ / Ultra / Enterprise) to unlock or lock ACP, exposes composer-inline effort and context controls, multi-account pool scheduling, and optional daily check-in.",
+        "zh": "DSH 一级模型提供方（仅支持 TRAE 国内版 trae-cn / trae.cn）：支持反代模式与官方 TRAE CLI ACP（原生工具 + DSH 工具桥接）双引擎，自动检测账号套餐（Free / Lite / Pro / Pro+ / Ultra / Enterprise）并按套餐自动开放或锁定 ACP，对话框模型菜单直选思考强度与上下文，支持多账号池积分到期优先调度与可选每日签到。"
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSJub25lIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0idHJhZS1iZyIgeDE9IjgiIHkxPSI2IiB4Mj0iNTYiIHkyPSI1OCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDU5NjY5Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzE0QjhBNiIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTQiIGZpbGw9InVybCgjdHJhZS1iZykiLz4KICA8cmVjdCB4PSI0Ljc1IiB5PSI0Ljc1IiB3aWR0aD0iNTQuNSIgaGVpZ2h0PSI1NC41IiByeD0iMTMuMjUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLW9wYWNpdHk9IjAuMjIiIHN0cm9rZS13aWR0aD0iMS41Ii8+CiAgPHBhdGggZD0iTTE4IDIwaDI4djZIMzV2MjBoLTZWMjZIMTh2LTZaIiBmaWxsPSIjRkZGRkZGIi8+CiAgPGNpcmNsZSBjeD0iNDQiIGN5PSI0MSIgcj0iNC41IiBmaWxsPSIjQTdGM0QwIi8+Cjwvc3ZnPgo=",
       "author": "lili-luo",
@@ -751,14 +751,14 @@
       "versions": [
         {
           "version": "0.2.0",
-          "publishTimestamp": 1798778591,
+          "publishTimestamp": 1798778840,
           "engines": {
             "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/lili-luo/dsh-plugin-bundle",
-            "commit": "5123a3d4aba4f356f4b5585986ab0fc0ee4c24e6",
+            "commit": "257a220e5ca22fb57cc47cdad56399d516afc03a",
             "path": "dsh-llm-trae"
           }
         }
