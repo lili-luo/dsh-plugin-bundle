@@ -4,4 +4,5 @@ packages:
   - dsh-llm-dumate
   - dsh-mistral-pool
   - dsh-llm-qoder-acp
+  - dsh-llm-trae
   - dsh-tokenscope

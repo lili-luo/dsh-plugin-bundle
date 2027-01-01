@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TRAE CN Model Provider (SOLO + CLI ACP)",
+    "description": "DeepSeek Harness primary model provider for TRAE China (trae-cn / trae.cn only): supports both direct TRAE CN SOLO streaming and official TRAE CLI ACP (native tools + DSH loopback MCP bridge), automatically detects subscription plans (Free / Lite / Pro / Pro+ / Ultra / Enterprise) to unlock or lock ACP, exposes composer-inline effort and context controls, multi-account pool scheduling, and optional daily check-in."
+  }
+}

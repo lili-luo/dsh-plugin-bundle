@@ -1,0 +1,4 @@
+- insert:
+    - id: llm-trae
+      name: dsh-llm-trae
+      inject: [llm, subprocess]

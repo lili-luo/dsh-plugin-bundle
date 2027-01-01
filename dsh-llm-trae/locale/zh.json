@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TRAE CN 模型接入（SOLO + CLI ACP）",
+    "description": "DSH 一级模型提供方（仅支持 TRAE 国内版 trae-cn / trae.cn）：支持 TRAE CN SOLO 直连与官方 TRAE CLI ACP（原生工具 + DSH 工具桥接）双引擎，自动检测账号套餐（Free / Lite / Pro / Pro+ / Ultra / Enterprise）并按套餐自动开放或锁定 ACP，对话框模型菜单直选思考强度与上下文，支持多账号池积分到期优先调度与可选每日签到。"
+  }
+}

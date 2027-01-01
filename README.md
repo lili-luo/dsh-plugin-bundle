@@ -14,13 +14,14 @@
 | [`dsh-llm-dumate`](./dsh-llm-dumate) | 百度搭子（DuMate）一级模型提供方：精简呈现 8 款实测稳定主力模型（过滤高频秒限流与冗余马甲，全部支持视觉与思考、底层透明路由与双通道 429 自动切换、工具回图）、浏览器一键登录 / Cookie 校验 / 桌面端只读会话、积分余额监控、每日签到及成长计划自动化。 |
 | [`dsh-mistral-pool`](./dsh-mistral-pool) | Mistral Vibe 一级模型供应商与多 Key 池插件：支持官方 `vibe-acp`（`$300` Vibe 池）与直连 HTTP（`$30` Studio 池）一键切换、优先级/权重调度、图形化 Key 管理与 9 款主流模型开箱即用。 |
 | [`dsh-llm-qoder-acp`](./dsh-llm-qoder-acp) | Qoder 国内版（`qoder` / `qodercn --acp`）与国际版（`qoder-intl` / `qoder --acp`）一级模型提供方：DSH 自有工具经回环 HTTP/stdio MCP 桥执行，输入框显示本会话消耗积分与账号剩余额度进度；可选每日签到使用社区接口且自动签到默认关闭，多账号与签到提醒均可单独关闭并恢复。 |
+| [`dsh-llm-trae`](./dsh-llm-trae) | **TRAE CN（国内版 `trae-cn`）**一级模型提供方：同一 `trae` 路由下支持 **SOLO 直连** 与 **官方 `traecli acp serve`（原生工具 + DSH 工具桥接）** 双引擎，自动检测账号套餐（Free / Lite / Pro / Pro+ / Ultra / Enterprise）并按套餐自动开放或锁定 ACP，对话框模型菜单直选思考强度与上下文，支持多账号池、快过期积分优先调度与可选每日签到。 |
 | [`agy-context-unlock`](./agy-context-unlock) | 旧版 CLI 可选工具，会改写二进制，不随插件安装。新版 agy 无需此脚本。 |
 
 ## 安装
 
 TokenScope 面向 DSH Web，版本要求、统计口径及迁移步骤见[用量洞察说明](./dsh-tokenscope)。
 
-五个模型插件均支持 DSH `0.2.x`（从 `0.2.0-rc.1` 起）、`0.3.x`（从 `0.3.0-rc.3` 起）和 `0.4.x`（从 `0.4.0-rc.1` 起）。在 DSH `0.3.x` / `0.4.x` 上，请刷新插件市场索引并更新至最新版本，或重新运行下方的 Git 安装命令。
+六个模型插件均支持 DSH `0.2.x`（从 `0.2.0-rc.1` 起）、`0.3.x`（从 `0.3.0-rc.3` 起）和 `0.4.x`（从 `0.4.0-rc.1` 起）。在 DSH `0.3.x` / `0.4.x` 上，请刷新插件市场索引并更新至最新版本，或重新运行下方的 Git 安装命令。
 
 ### 方式一：通过 DSH 插件市场（发现页）一键浏览与安装（推荐）
 
@@ -45,6 +46,7 @@ dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.
 dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.git#main&path:/dsh-llm-dumate"
 dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.git#main&path:/dsh-mistral-pool"
 dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.git#main&path:/dsh-llm-qoder-acp"
+dsh plugin --profile web add "git+https://github.com/lili-luo/dsh-plugin-bundle.git#main&path:/dsh-llm-trae"
 ```
 
 协议说明：[Agent Client Protocol](https://agentclientprotocol.com/get-started/introduction)。`agy acp` 的产品说明：[Antigravity CLI ACP](https://antigravity.google/docs/cli/acp/)。
