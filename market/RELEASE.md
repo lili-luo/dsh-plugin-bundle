@@ -9,7 +9,7 @@
 | `dsh-llm-dumate.tgz` | 百度搭子 · Baidu DuMate model provider |
 | `dsh-mistral-pool.tgz` | Mistral 密钥池 · Priority and weighted routing |
 | `dsh-llm-qoder-acp.tgz` | Qoder 国内 + 国际 · session spend / remaining quota, optional daily community check-in (auto off), dismissible notices |
-| `dsh-llm-trae.tgz` | TRAE CN (`trae-cn`) · SOLO direct + official `traecli` ACP (native + DSH bridge), automatic plan-based ACP gating, composer effort/context selection |
+| `dsh-llm-trae.tgz` | TRAE CN (`trae-cn`) · Proxy mode + official `traecli` ACP (native + DSH bridge), automatic plan-based ACP gating, composer effort/context selection |
 | `dsh-tokenscope.tgz` | 用量日历与费用估算 · Usage calendar and local estimates |
 
 `manifest.json` records each package's version, pinned source commit and integrity. Verify the downloads with `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux) in a directory containing all seven files. For a single download, compare its SHA-256 with the corresponding line.

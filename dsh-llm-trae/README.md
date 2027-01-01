@@ -2,16 +2,16 @@
 
 > **站点说明**：本插件面向 **TRAE 国内版（`trae.cn` / `trae-cn`）**，不支持 TRAE 国际版（`trae.ai`）。
 
-把 **TRAE CN** 接入为 DeepSeek Harness 的一级模型 provider，在同一个 `trae` 路由与账号池下同时支持 **TRAE CN SOLO 直连** 与 **官方 TRAE CLI ACP（`traecli acp serve`）** 双引擎，并根据账号实际套餐自动决定是否开放 ACP。
+把 **TRAE CN** 接入为 DeepSeek Harness 的一级模型 provider，在同一个 `trae` 路由与账号池下同时支持 **反代模式** 与 **官方 TRAE CLI ACP（`traecli acp serve`）** 双引擎，并根据账号实际套餐自动决定是否开放 ACP。
 
 ## 特性
 
 - **自动套餐检测与 Fail-Closed ACP 门控**：
   - 自动调用 `GET /trae/api/v2/pay/ide_user_pay_status`（与官方 `traecli` 同源）、结合 `web_user_ent_usage` 的 `subscription_extra` 订阅包及 `GetUserInfo.EnterpriseID`，准确识别每个账号的套餐档位（`Free` / `Lite` / `Pro` / `Pro+` / `Ultra` / `Trial` / `Enterprise`）。
-  - **自动开放与锁定**：账号池内存在至少 1 个已启用、已登录的 **Lite / Pro / Pro+ / Ultra / Enterprise** 账号且本机检测到 `traecli` 时，自动解锁 ACP 模式；仅含免费版（`Free` / `Trial`）、套餐未确认（`unknown`）或缺少 `traecli` 时，自动锁定回 `SOLO 直连`（`ACP_PLAN_REQUIRED` 硬拒绝越权切换）。
-  - **运行期 1005 兜底**：若付费账号到期或上游 `traecli` 返回 `会员可使用 CLI 功能`（`code=1005` / `login_blocked`），立即锁定该账号并过滤失败前警告噪声，自动切换到池内下一个付费账号或锁回 SOLO。
-- **双 ACP 执行模式 + SOLO 直连**：
-  - **`solo`（SOLO 直连）**：直连 `trae-api-cn.mchost.guru` HTTP + SSE，所有账号（含 Free）开箱即用，无需本机 CLI。
+  - **自动开放与锁定**：账号池内存在至少 1 个已启用、已登录的 **Lite / Pro / Pro+ / Ultra / Enterprise** 账号且本机检测到 `traecli` 时，自动解锁 ACP 模式；仅含免费版（`Free` / `Trial`）、套餐未确认（`unknown`）或缺少 `traecli` 时，自动锁定回 `反代模式`（`ACP_PLAN_REQUIRED` 硬拒绝越权切换）。
+  - **运行期 1005 兜底**：若付费账号到期或上游 `traecli` 返回 `会员可使用 CLI 功能`（`code=1005` / `login_blocked`），立即锁定该账号并过滤失败前警告噪声，自动切换到池内下一个付费账号或锁回反代模式。
+- **双 ACP 执行模式 + 反代模式**：
+  - **`solo`（反代模式）**：直连 `trae-api-cn.mchost.guru` HTTP + SSE，所有账号（含 Free）开箱即用，无需本机 CLI。
   - **`acp_native`（CLI ACP · 原生工具）**：驱动本机官方 `traecli acp serve`，由 TRAE CLI 执行原生文件/命令工具并按需挂载 DSH 补充 MCP 工具；支持 `auto` / `default` / `ask_risky` / `plan` / `bypass_permissions` 权限模式与 DSH 沙箱策略联动。
   - **`acp_bridge`（CLI ACP · DSH 桥接）**：禁用 TRAE CLI 全部内置读写与 Shell 工具，在隔离临时目录运行并通过本机回环 Streamable HTTP / stdio MCP 桥把所有工具调用与权限审批统一交由 DSH 接管（`session/request_permission` 严格 fail-closed）。
   - **零重复登录**：复用账号池已登录的 OAuth 凭据，按账号自动隔离同步到 `<configDir>/acp-homes/<accountId>/.trae/cli/auth.json`（`0600`），不污染宿主 `~/.trae`。
@@ -36,7 +36,7 @@
   irm https://trae.cn/trae-cli/install_v2.ps1 | iex
   ```
 
-免费版（Free）账号无需安装 `traecli`，可直接使用 `SOLO 直连` 模式。
+免费版（Free）账号无需安装 `traecli`，可直接使用 `反代模式`。
 
 ## 推理强度与 Max Mode 映射
 

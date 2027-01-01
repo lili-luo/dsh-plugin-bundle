@@ -14,7 +14,7 @@
 | [`dsh-llm-dumate`](./dsh-llm-dumate) | 百度搭子（DuMate）一级模型提供方：精简呈现 8 款实测稳定主力模型（过滤高频秒限流与冗余马甲，全部支持视觉与思考、底层透明路由与双通道 429 自动切换、工具回图）、浏览器一键登录 / Cookie 校验 / 桌面端只读会话、积分余额监控、每日签到及成长计划自动化。 |
 | [`dsh-mistral-pool`](./dsh-mistral-pool) | Mistral Vibe 一级模型供应商与多 Key 池插件：支持官方 `vibe-acp`（`$300` Vibe 池）与直连 HTTP（`$30` Studio 池）一键切换、优先级/权重调度、图形化 Key 管理与 9 款主流模型开箱即用。 |
 | [`dsh-llm-qoder-acp`](./dsh-llm-qoder-acp) | Qoder 国内版（`qoder` / `qodercn --acp`）与国际版（`qoder-intl` / `qoder --acp`）一级模型提供方：DSH 自有工具经回环 HTTP/stdio MCP 桥执行，输入框显示本会话消耗积分与账号剩余额度进度；可选每日签到使用社区接口且自动签到默认关闭，多账号与签到提醒均可单独关闭并恢复。 |
-| [`dsh-llm-trae`](./dsh-llm-trae) | **TRAE CN（国内版 `trae-cn`）**一级模型提供方：同一 `trae` 路由下支持 **SOLO 直连** 与 **官方 `traecli acp serve`（原生工具 + DSH 工具桥接）** 双引擎，自动检测账号套餐（Free / Lite / Pro / Pro+ / Ultra / Enterprise）并按套餐自动开放或锁定 ACP，对话框模型菜单直选思考强度与上下文，支持多账号池、快过期积分优先调度与可选每日签到。 |
+| [`dsh-llm-trae`](./dsh-llm-trae) | **TRAE CN（国内版 `trae-cn`）**一级模型提供方：同一 `trae` 路由下支持 **反代模式** 与 **官方 `traecli acp serve`（原生工具 + DSH 工具桥接）** 双引擎，自动检测账号套餐（Free / Lite / Pro / Pro+ / Ultra / Enterprise）并按套餐自动开放或锁定 ACP，对话框模型菜单直选思考强度与上下文，支持多账号池、快过期积分优先调度与可选每日签到。 |
 | [`agy-context-unlock`](./agy-context-unlock) | 旧版 CLI 可选工具，会改写二进制，不随插件安装。新版 agy 无需此脚本。 |
 
 ## 安装

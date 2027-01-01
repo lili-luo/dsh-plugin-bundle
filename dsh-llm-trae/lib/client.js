@@ -742,13 +742,13 @@ window.__ModuleLoader__.load({
     ]
 
     const engineModeLabel = (mode) => ({
-      solo: t('SOLO direct', 'SOLO 直连'),
+      solo: t('Proxy mode', '反代模式'),
       acp_native: t('CLI ACP · native tools', 'CLI ACP · 原生工具'),
       acp_bridge: t('CLI ACP · DSH bridge', 'CLI ACP · DSH 桥接'),
     }[mode] || String(mode || 'solo'))
 
     const engineModeBadgeLabel = (mode) => ({
-      solo: t('SOLO direct', 'SOLO 直连'),
+      solo: t('Proxy mode', '反代模式'),
       acp_native: t('CLI ACP (native)', 'CLI ACP (原生)'),
       acp_bridge: t('CLI ACP (DSH bridge)', 'CLI ACP (DSH 桥接)'),
     }[mode] || String(mode || 'solo'))
@@ -1453,7 +1453,7 @@ window.__ModuleLoader__.load({
         }
         if (row.acpEligibility === 'denied') {
           return h('span', { className: 'dsh-trae-badge', 'data-trae-plan-badge': 'solo' },
-            `${row.planLabel || 'Free'} · ${t('SOLO only', '仅 SOLO')}`)
+            `${row.planLabel || 'Free'} · ${t('Proxy only', '仅反代')}`)
         }
         return h('span', { className: 'dsh-trae-badge', 'data-trae-plan-badge': 'pending' }, t('Plan pending', '套餐待检测'))
       })()
@@ -1544,7 +1544,7 @@ window.__ModuleLoader__.load({
       } else if (state === 'locked_free_only') {
         content = [
           badge('idle', t('Auto-locked (Free plan)', '已自动锁定（免费版）')),
-          h('span', { className: 'dsh-trae-gate-note' }, gate.reason || t('Free accounts are limited to SOLO. TRAE CLI (ACP) requires Lite or above / Enterprise; upgrade and refresh to unlock automatically.', '当前账号为免费版（Free），TRAE CLI (ACP) 需 Lite 及以上会员或企业版；升级后点击刷新将自动开放')),
+          h('span', { className: 'dsh-trae-gate-note' }, gate.reason || t('Free accounts are limited to Proxy mode. TRAE CLI (ACP) requires Lite or above / Enterprise; upgrade and refresh to unlock automatically.', '当前账号为免费版（Free），TRAE CLI (ACP) 需 Lite 及以上会员或企业版；升级后点击刷新将自动开放')),
         ]
       } else if (state === 'locked_missing_cli') {
         content = [
@@ -1843,7 +1843,7 @@ window.__ModuleLoader__.load({
             onChange: (v) => void applyPatch({ engineMode: v }),
           }) : h(InfoRow, {
             label: t('Engine mode', '运行模式'),
-            value: t('SOLO direct (ACP locked)', 'SOLO 直连（ACP 未解锁）'),
+            value: t('Proxy mode (ACP locked)', '反代模式（ACP 未解锁）'),
           })) : null,
         showAcpConfig ? h('div', { className: 'dsh-trae-card', 'data-trae-acp-config': 'true' },
           h(ChoiceRow, {
