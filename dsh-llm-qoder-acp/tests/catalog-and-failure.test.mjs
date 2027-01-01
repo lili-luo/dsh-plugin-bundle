@@ -46,7 +46,7 @@ test('the China profile is the default and the two realms stay separate', () => 
   const cn = siteProfile(undefined)
   assert.equal(cn, SITE_PROFILES.cn)
   assert.equal(cn.provider, 'qoder')
-  assert.equal(cn.displayName, 'Qoder')
+  assert.equal(cn.displayName, 'Qoder CN')
   assert.equal(cn.serviceName, 'qoderAcp')
   assert.equal(cn.cacheDirName, 'qoder-acp')
   assert.equal(cn.configDirEnv, 'QODERCN_CONFIG_DIR')
@@ -104,7 +104,7 @@ test('config defaults match the anti-risk posture and volatile helpers read thro
   const defaults = typeof Config === 'function' ? Config({}) : {}
   assert.equal(defaults.site, 'cn')
   assert.equal(defaults.provider, 'qoder')
-  assert.equal(defaults.displayName, 'Qoder')
+  assert.equal(defaults.displayName, 'Qoder CN')
   assert.equal(current(defaults.defaultEffort), 'high')
   assert.equal(current(defaults.mcpTransport), 'auto')
   assert.equal(current(defaults.contextWindow), 0)

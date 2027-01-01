@@ -51,7 +51,7 @@ function makeRuntime(extra = {}) {
   const config = {
     site,
     provider: site === 'cn' ? 'qoder' : 'qoder-intl',
-    displayName: site === 'cn' ? 'Qoder' : 'Qoder Intl',
+    displayName: site === 'cn' ? 'Qoder CN' : 'Qoder Intl',
     command: fake,
     configDir,
     extraEnv: { FAKE_QODER_EXTRA_TAG: extra.extraTag ?? '', ...(extra.config?.extraEnv ?? {}) },
@@ -575,7 +575,7 @@ test('warmup populates the catalog and the adapter exposes exact model metadata'
   assert.equal(status.accounts[0].authMode, 'none')
   assert.equal(status.accounts[0].email, '')
 
-  assert.equal(adapter.providerInfo('qoder').name, 'Qoder')
+  assert.equal(adapter.providerInfo('qoder').name, 'Qoder CN')
   assert.deepEqual({ ...adapter.providerRetryPolicy('qoder') }, { mode: 'normal', maxRetries: 2, retryableCodes: ['TIMEOUT', 'TRANSPORT', 'SERVER'], initialDelayMs: 1_000, maxDelayMs: 5_000, jitterRatio: 0.1 })
   const list = await adapter.listModels('qoder')
   assert.equal(list.length, 5)

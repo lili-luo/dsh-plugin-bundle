@@ -14,7 +14,7 @@ export const MCP_TRANSPORTS = ['auto', 'http', 'stdio'];
 export const Config = z.object({
     site: z.union(SITES).default('cn'),
     provider: z.string().default('qoder'),
-    displayName: z.string().default('Qoder'),
+    displayName: z.string().default('Qoder CN'),
     command: z.string().default(''),
     configDir: z.string().default(''),
     extraEnv: z.dict(z.string(), z.string()).default({}),

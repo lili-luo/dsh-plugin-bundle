@@ -1550,7 +1550,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = 'dsh-llm-qoder-acp'
     const INSTANCES = [
       { provider: 'qoder-intl', service: 'qoderIntlAcp', sectionId: 'qoder-intl-acp', pillId: 'qoder-intl-acp-usage', cardKey: 'llm-qoder-intl-acp', label: 'Qoder Intl', cliName: 'qoder', order: 46 },
-      { provider: 'qoder', service: 'qoderAcp', sectionId: 'qoder-acp', pillId: 'qoder-acp-usage', cardKey: 'llm-qoder-acp', label: 'Qoder', cliName: 'qodercn', order: 45 },
+      { provider: 'qoder', service: 'qoderAcp', sectionId: 'qoder-acp', pillId: 'qoder-acp-usage', cardKey: 'llm-qoder-acp', label: 'Qoder CN', cliName: 'qodercn', order: 45 },
     ]
 
     const isZh = () => typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')

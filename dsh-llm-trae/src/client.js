@@ -644,7 +644,7 @@ window.__ModuleLoader__.load({
           'aria-expanded': open,
           onClick: () => { setOpen(!open); if (!open) void refresh(true) },
         },
-          h('span', null, 'TRAE'),
+          h('span', null, 'TRAE CN'),
           acct ? h('span', { style: { opacity: 0.55 } }, ` · ${acct}`) : null,
           ' ',
           h('span', { style: { fontWeight: 500, color: main === '!' ? 'var(--dsw-alias-state-error-primary)' : 'inherit' } }, main)),
@@ -1209,7 +1209,7 @@ window.__ModuleLoader__.load({
 
       return h('section', { className: 'trae-settings-card', ref: rootRef },
         h('div', { className: 'dsh-trae-header' },
-          h('h3', null, 'TRAE'),
+          h('h3', null, 'TRAE CN'),
           h('button', { type: 'button', className: 'dsh-trae-btn', disabled: busy, onClick: () => void load(true) },
             refreshIcon(),
             busy ? '…' : t('Refresh', '刷新'))),
@@ -1354,7 +1354,7 @@ window.__ModuleLoader__.load({
           name: 'settings.section',
           id: 'trae',
           order: 44,
-          label: () => 'TRAE',
+          label: () => 'TRAE CN',
           inject: () => ({ client, settingsStore }),
         }, SettingsCard)), 'dsh-llm-trae: settings section')
         ctx.effect(() => ctx.slots.inject('settings.models.provider-card', () => ctx.slots.register({

@@ -83,7 +83,7 @@ export function parseClock(text) {
 /** Configuration schema. */
 export const Config = z.object({
     provider: z.string().default('trae'),
-    displayName: z.string().default('TRAE'),
+    displayName: z.string().default('TRAE CN'),
     configDir: z.string().default(''),
     contextWindow: z.number().step(1).min(0).max(2_097_152).default(0).volatile(),
     defaultEffort: z.union(EFFORTS).default('high').volatile(),

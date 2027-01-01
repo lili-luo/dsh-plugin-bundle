@@ -12,7 +12,7 @@ export const SITE_PROFILES = {
     cn: {
         id: 'cn',
         provider: 'qoder',
-        displayName: 'Qoder',
+        displayName: 'Qoder CN',
         serviceName: 'qoderAcp',
         cacheDirName: 'qoder-acp',
         binaryNames: ['qodercn', 'qoderclicn'],
@@ -27,7 +27,7 @@ export const SITE_PROFILES = {
         metaNamespace: 'qodercn',
         regionKey: 'cn',
         loginCommandName: 'qodercn',
-        installHint: 'Install Qoder CLI CN (`npm i -g @qodercn-ai/qoderclicn` or the installer from https://qoder.com.cn), then click Sign in in Settings → Qoder to authorize via browser link (中文：安装 Qoder CN CLI 后在「设置 → Qoder」点击登录生成浏览器授权链接完成登录)',
+        installHint: 'Install Qoder CLI CN (`npm i -g @qodercn-ai/qoderclicn` or the installer from https://qoder.com.cn), then click Sign in in Settings → Qoder CN to authorize via browser link (中文：安装 Qoder CN CLI 后在「设置 → Qoder CN」点击登录生成浏览器授权链接完成登录)',
     },
     intl: {
         id: 'intl',
