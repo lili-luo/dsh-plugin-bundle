@@ -606,6 +606,19 @@
       },
       "versions": [
         {
+          "version": "0.1.8",
+          "publishTimestamp": 1798779461,
+          "engines": {
+            "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/lili-luo/dsh-plugin-bundle",
+            "commit": "d635aeba3af603124b83107ad11bcb31df4f34ce",
+            "path": "dsh-llm-qoder-acp"
+          }
+        },
+        {
           "version": "0.1.7",
           "publishTimestamp": 1798534790,
           "engines": {
@@ -751,14 +764,14 @@
       "versions": [
         {
           "version": "0.2.0",
-          "publishTimestamp": 1798778840,
+          "publishTimestamp": 1798779461,
           "engines": {
             "dsh": ">=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.3 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/lili-luo/dsh-plugin-bundle",
-            "commit": "257a220e5ca22fb57cc47cdad56399d516afc03a",
+            "commit": "d635aeba3af603124b83107ad11bcb31df4f34ce",
             "path": "dsh-llm-trae"
           }
         }
