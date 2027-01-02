@@ -38,6 +38,7 @@ import {
 } from './cloudcode.ts'
 import { COMPACT_ENV, ContextProbe, officialWindow } from './context-window.ts'
 import { hasFileSession, loginFiles } from './credential-files.ts'
+import { diagnoseAccountError } from './error-guide.ts'
 import { forgetCachedPlan, readCachedPlan, writeCachedPlan } from './plan-cache.ts'
 import {
   AGENT_TOOL_PREFIX, formatUnavailableImagePlaceholder, inputPrompt, LOCKED_REPLAY_BUDGET_BYTES, prepareNativeRequest,
@@ -321,6 +322,7 @@ interface LoginSession {
   url: string
   channel: LoginChannel
   env: NodeJS.ProcessEnv
+  stdoutTail: () => string
 }
 
 /** Owner of the ACP processes, the MCP bridge, and every conversation. */
@@ -1273,14 +1275,18 @@ export class AntigravityRuntime implements AccountAdmin {
    * @param force - bypass the cache.
    * @returns the quota snapshot.
    */
-  async quotaFor(accountId: string | undefined, force = false): Promise<QuotaSnapshot> {
-    return this.quotaForInternal(accountId, force, {})
+  async quotaFor(
+    accountId: string | undefined,
+    force = false,
+    options?: { recheck?: boolean },
+  ): Promise<QuotaSnapshot> {
+    return this.quotaForInternal(accountId, force, options ?? {})
   }
 
   private async quotaForInternal(
     accountId: string | undefined,
     force = false,
-    options: { skipAutoWarmup?: boolean } = {},
+    options: { skipAutoWarmup?: boolean; recheck?: boolean } = {},
   ): Promise<QuotaSnapshot> {
     const id = accountId
       ?? this.lastAccount
@@ -1303,13 +1309,13 @@ export class AntigravityRuntime implements AccountAdmin {
       }
     }
     const prior = slot.relogin
-    if (prior && !force) {
+    if (prior && !force && options.recheck !== true) {
       return {
         status: 'error', updatedAt: new Date(prior.at).toISOString(), groups: [], error: prior.message,
         ...(prior.notSignedIn ? { notSignedIn: true } : {}),
       }
     }
-    const effectiveForce = force || this.hasElapsedExhaustedBucket(id, Date.now())
+    const effectiveForce = force || options.recheck === true || this.hasElapsedExhaustedBucket(id, Date.now())
     let snapshot: QuotaSnapshot
     try {
       snapshot = await this.quota.readFor(id, accountEnv(slot.layout), effectiveForce, slot.layout)
@@ -1342,6 +1348,15 @@ export class AntigravityRuntime implements AccountAdmin {
       await this.ensureSubscriptionPlan(slot)
     }
     if (snapshot.status === 'ok') {
+      if (slot.email === undefined) {
+        const identity = await this.slotAuthIdentity(slot)
+        if (identity.email !== undefined) {
+          slot.email = identity.email
+          slot.authChannel = identity.authChannel ?? slot.authChannel
+          slot.dualChannel = identity.dualChannel
+          this.emailRefreshAt = 0
+        }
+      }
       this.applyQuotaToSlot(slot, snapshot)
       if (options.skipAutoWarmup !== true && this.weeklyWarmup() && !this.disposed) {
         const pending = pendingWeeklyWarmupFamilies(snapshot, this.weeklyWarmupGroups(), Date.now())
@@ -5653,8 +5668,16 @@ export class AntigravityRuntime implements AccountAdmin {
         'AUTH',
       )
     }
-    void child.exited.then(() => { if (this.logins.get(accountId)?.child === child) this.logins.delete(accountId) })
-    this.logins.set(accountId, { child, url, channel: resolved.channel, env: loginEnv })
+    let postUrlStdout = ''
+    const onPostUrlStdout = (chunk: Buffer | string): void => {
+      postUrlStdout = (postUrlStdout + chunk.toString()).slice(-8192)
+    }
+    child.stdout.on('data', onPostUrlStdout)
+    void child.exited.then(() => {
+      child.stdout.off('data', onPostUrlStdout)
+      if (this.logins.get(accountId)?.child === child) this.logins.delete(accountId)
+    })
+    this.logins.set(accountId, { child, url, channel: resolved.channel, env: loginEnv, stdoutTail: () => postUrlStdout })
     return { accountId, url, command, channel: resolved.channel }
   }
 
@@ -5671,7 +5694,15 @@ export class AntigravityRuntime implements AccountAdmin {
    */
   async completeLogin(accountId: string, code: string): Promise<LoginResult> {
     const session = this.logins.get(accountId)
-    if (session === undefined) return { ok: false, email: undefined, error: 'No sign-in is pending for this account.' }
+    if (session === undefined) {
+      return {
+        ok: false,
+        email: undefined,
+        error: 'No sign-in is pending for this account.',
+        errorKind: 'invalid_code',
+        ticketExpired: true,
+      }
+    }
     const slot = this.slotFor(accountId)
     session.child.stdin.write(`${code.trim()}\n`)
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined
@@ -5687,7 +5718,13 @@ export class AntigravityRuntime implements AccountAdmin {
     if (this.logins.get(accountId)?.child === session.child) this.logins.delete(accountId)
     if (outcome === 'timeout') {
       session.child.terminate()
-      return { ok: false, email: undefined, error: 'The sign-in did not finish within 120 seconds.' }
+      return {
+        ok: false,
+        email: undefined,
+        error: 'The sign-in did not finish within 120 seconds.',
+        errorKind: 'network_error',
+        ticketExpired: true,
+      }
     }
     if (outcome.code === 0) {
       try {
@@ -5718,12 +5755,35 @@ export class AntigravityRuntime implements AccountAdmin {
       if (slot.process) this.frontWindows.delete(slot.process)
       if (this.clearSlotAuthState(slot, { keepEmail: true })) this.notifyModelsChanged()
     }
+    const stderrText = session.child.stderrTail().trim()
+    const stdoutText = session.stdoutTail().trim()
+    const detail = stderrText.length > 0 && stdoutText.length > 0 && !stderrText.includes(stdoutText)
+      ? `${stderrText}\n${stdoutText}`
+      : (stderrText.length > 0 ? stderrText : stdoutText)
+    const exitLabel = outcome.code !== null
+      ? `code ${String(outcome.code)}`
+      : `signal ${String(outcome.signal ?? 'unknown')}`
+    const rawError = ok ? undefined : `agy exited with ${exitLabel} ${detail}`.trim()
+    const diagnosis = rawError !== undefined ? diagnoseAccountError(rawError) : undefined
+    if (!ok && diagnosis?.kind === 'verification_required' && slot.email !== undefined) {
+      slot.verification = {
+        message: diagnosis.summary,
+        url: diagnosis.actionUrl ?? slot.verification?.url,
+        at: Date.now(),
+      }
+    }
     return {
       ok,
       email: slot.email,
       ...(slot.authChannel !== undefined ? { authChannel: slot.authChannel } : {}),
       ...(slot.dualChannel ? { dualChannel: true } : {}),
-      error: ok ? undefined : `agy exited with code ${String(outcome.code)} ${session.child.stderrTail()}`.trim(),
+      error: rawError,
+      ...(diagnosis !== undefined ? {
+        errorKind: diagnosis.kind,
+        ...(diagnosis.actionUrl !== undefined ? { actionUrl: diagnosis.actionUrl } : {}),
+        ...(diagnosis.learnMoreUrl !== undefined ? { learnMoreUrl: diagnosis.learnMoreUrl } : {}),
+        ticketExpired: true,
+      } : {}),
     }
   }
 
@@ -6063,7 +6123,7 @@ function turnSettled(turn: AcpTurn, timeoutMs: number): Promise<void> {
 function isVerificationFailure(error: unknown): boolean {
   if ((error as { code?: unknown } | undefined)?.code === 'VALIDATION_REQUIRED') return true
   const message = error instanceof Error ? error.message : String(error ?? '')
-  return /VALIDATION_REQUIRED|verify your account/i.test(message)
+  return /VALIDATION_REQUIRED|verify your account|account verification is required/i.test(message)
 }
 
 /**
@@ -6098,8 +6158,12 @@ export function mapError(error: unknown): Error {
   if (/the response was blocked by content safety filters/i.test(message)) {
     return new LlmError(labeled('CONTENT_REFUSED', message), 'CONTENT_REFUSED', { cause: error })
   }
-  if (/VALIDATION_REQUIRED|verify your account/i.test(message)) {
-    return new LlmError(`${message} Open Settings → Antigravity and use "Verify" on the account card to finish Google account verification.`, 'AUTH', { cause: error })
+  if (/VALIDATION_REQUIRED|verify your account|account verification is required/i.test(message)) {
+    const diag = diagnoseAccountError(message)
+    const linkHint = diag.actionUrl !== undefined && !message.includes(diag.actionUrl)
+      ? ` (${diag.actionUrl})`
+      : ''
+    return new LlmError(`${message}${linkHint} Open Settings → Antigravity and use "Verify" on the account card to finish Google account verification.`, 'AUTH', { cause: error })
   }
   if (/authentication required|not (?:signed|logged) in|unauthenticated|sign in|\binvalid_grant\b|\bSUBSCRIPTION_REQUIRED\b|\bunauthorized_client\b|\binvalid_client\b|\bGOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT\b|\bUNSUPPORTED_CLIENT\b|you do not have a valid license of this product/i.test(message)) {
     return new LlmError(labeled('AUTH', message), 'AUTH', { cause: error })

@@ -2456,7 +2456,7 @@ test('AccountCard surfaces Google verification badge, Verify action, copyable li
   assert.deepEqual(copied, [verifyUrl])
 
   verified = true
-  const recheckBtn = findOne(card, (n) => n.tag === 'button' && textOf(n) === '已验证，重新检查')
+  const recheckBtn = findOne(card, (n) => n.tag === 'button' && textOf(n) === '验证完成，刷新验证状态')
   assert.ok(recheckBtn)
   recheckBtn.props.onClick()
   await flush()
@@ -3186,6 +3186,138 @@ test('SettingsCard and AccountsPanel render weekly warmup toggle, group pills, T
   findOne(view.tree, (n) => n.props?.['data-agy-action'] === 'warmup-account').props.onClick()
   await flush()
   assert.deepEqual(JSON.parse(JSON.stringify(warmupCalls[1])), { accountId: 'acc-1' })
+
+  view.unmount()
+})
+
+test('AccountCard login failure renders actionable Google verification guide with refresh-status button, clean URL, steps, and collapsible raw stderr', async () => {
+  const verifyUrl = 'https://accounts.google.com/v3/signin/continue?plt=AKgnsbuoTEST&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser'
+  const rawStderr = `agy exited with code 1 Error: Account verification is required for your personal Antigravity plan. Verify your account to continue.Alternatively, select another available plan, or try signing in with a different personal Google account. (${verifyUrl})`
+  const opened = []
+  const copied = []
+  const loginCalls = []
+  const quotaCalls = []
+  let loginCodeResult = { ok: false, error: rawStderr }
+  let quotaResult = {
+    status: 'error',
+    updatedAt: new Date(FIXED_NOW).toISOString(),
+    groups: [],
+    error: 'Verify your account to continue.',
+    verificationRequired: true,
+    verificationUrl: verifyUrl,
+  }
+  let currentRows = [accountRow('acc-new', { label: '', email: undefined })]
+
+  const { registered, mount } = loadClientPlugin({
+    language: 'zh-CN',
+    onOpen: (url, target, features) => { opened.push({ url, target, features }) },
+    clipboard: { writeText: async (text) => { copied.push(text) } },
+    remoteService: {
+      status: async () => accountsStatus(currentRows),
+      accounts: async () => currentRows,
+      quota: async (req) => {
+        quotaCalls.push(req)
+        return quotaResult
+      },
+      login: async (req) => {
+        loginCalls.push(req)
+        return { accountId: req.accountId, url: 'https://accounts.google.com/o/oauth2/auth?x=1', command: 'agy login --no-browser', channel: req.channel || 'unified' }
+      },
+      loginCode: async () => loginCodeResult,
+    },
+  })
+
+  const slot = registered.get('settings.section')
+  const view = mount(slot.Component, slot.meta.inject())
+  await flush()
+
+  const card = () => findOne(view.tree, (n) => n.props && n.props['data-agy-account'] === 'acc-new')
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '登录').props.onClick()
+  await flush()
+
+  const codeInput = findOne(card(), (n) => n.tag === 'input' && n.props['aria-label'] === '授权码')
+  assert.ok(codeInput)
+  codeInput.props.onChange({ target: { value: '4/0Abco6TestCode' } })
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '提交').props.onClick()
+  await flush()
+
+  // Dead login ticket closes automatically; structured verification guide renders instead.
+  assert.equal(findOne(card(), (n) => n.props && 'data-agy-ticket-channel' in n.props), null)
+  const guide = findOne(card(), (n) => n.props && n.props['data-agy-error-guide'] === 'verification_required')
+  assert.ok(guide, 'verification error guide renders')
+  assert.match(textOf(guide), /需要完成 Google 账号验证/)
+  assert.ok(findOne(guide, (n) => n.props && n.props['data-agy-guide-steps'] === 'true'))
+
+  const anchor = findOne(guide, (n) => n.tag === 'a')
+  assert.equal(anchor.props.href, verifyUrl, 'parenthesized verification URL must be stripped of trailing )')
+
+  // Open verification page button & copy button both use the clean URL.
+  findOne(guide, (n) => n.tag === 'button' && textOf(n) === '打开验证页面').props.onClick()
+  assert.deepEqual(opened, [{ url: verifyUrl, target: '_blank', features: 'noopener,noreferrer' }])
+
+  findOne(guide, (n) => n.tag === 'button' && n.props['data-agy-copy-action'] === 'verify-link').props.onClick()
+  await flush()
+  assert.deepEqual(copied, [verifyUrl])
+
+  // Raw stderr starts collapsed and toggles open on click.
+  assert.equal(findOne(guide, (n) => n.props && n.props['data-agy-raw-error'] === 'true'), null)
+  findOne(guide, (n) => n.tag === 'button' && n.props['data-agy-raw-toggle'] === 'true').props.onClick()
+  const rawBlock = findOne(card(), (n) => n.props && n.props['data-agy-raw-error'] === 'true')
+  assert.ok(rawBlock)
+  assert.match(textOf(rawBlock), /agy exited with code 1/)
+
+  // Clicking "验证完成，刷新验证状态" refreshes verification status via quota({ force: true, recheck: true }) instead of restarting OAuth.
+  const refreshVerifyBtn = findOne(card(), (n) => n.tag === 'button' && textOf(n) === '验证完成，刷新验证状态')
+  assert.ok(refreshVerifyBtn, 'refresh verification status button renders')
+  assert.equal(findOne(card(), (n) => n.tag === 'button' && textOf(n) === '验证完成，重新获取授权链接'), null)
+  refreshVerifyBtn.props.onClick()
+  await flush()
+  assert.equal(loginCalls.length, 1, 'refreshing verification status must not restart OAuth login')
+  assert.equal(quotaCalls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(quotaCalls[0])), { accountId: 'acc-new', force: true, recheck: true })
+  assert.match(textOf(findOne(card(), (n) => n.props && n.props['data-agy-recheck-note'] === 'true')), /刚刷新仍需验证/)
+
+  // If no credential was stored, clicking refresh surfaces a clear note and fallback sign-in button.
+  quotaResult = { status: 'error', updatedAt: new Date(FIXED_NOW).toISOString(), groups: [], error: 'Account is not signed in to Antigravity.', notSignedIn: true }
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '验证完成，刷新验证状态').props.onClick()
+  await flush()
+  assert.match(textOf(findOne(card(), (n) => n.props && n.props['data-agy-recheck-note'] === 'true')), /未检测到该账号已保存的登录凭据/)
+  assert.ok(findOne(card(), (n) => n.tag === 'button' && textOf(n) === '重新获取授权链接'))
+
+  // Once verification passes, clicking "验证完成，刷新验证状态" clears the guide and shows recovery notice.
+  quotaResult = { status: 'ok', updatedAt: new Date(FIXED_NOW).toISOString(), groups: [], subscriptionTier: 'PRO' }
+  currentRows = [accountRow('acc-new', { label: '', email: 'verified@example.com', subscriptionTier: 'PRO' })]
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '验证完成，刷新验证状态').props.onClick()
+  await flush()
+  assert.equal(findOne(card(), (n) => n.props && n.props['data-agy-error-guide']), null)
+  assert.match(textOf(card()), /已通过验证，账号已恢复正常调度/)
+
+  // Also test invalid_grant and channel_incompatible guides.
+  currentRows = [accountRow('acc-new', { label: '', email: undefined })]
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '编辑').props.onClick()
+  await flush()
+  findOne(view.tree, (n) => n.tag === 'button' && textOf(n) === '重新登录').props.onClick()
+  await flush()
+  loginCodeResult = { ok: false, error: 'agy exited with code 1 Error: oauth2: "invalid_grant" "Bad Request"', errorKind: 'invalid_code', ticketExpired: true }
+  findOne(card(), (n) => n.tag === 'input' && n.props['aria-label'] === '授权码').props.onChange({ target: { value: '4/0Expired' } })
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '提交').props.onClick()
+  await flush()
+  const expiredGuide = findOne(card(), (n) => n.props && n.props['data-agy-error-guide'] === 'invalid_code')
+  assert.ok(expiredGuide)
+  assert.match(textOf(expiredGuide), /授权码无效或已过期/)
+
+  // Channel incompatible offers switching to the alternate channel.
+  findOne(expiredGuide, (n) => n.tag === 'button' && textOf(n) === '重新获取授权链接').props.onClick()
+  await flush()
+  loginCodeResult = { ok: false, error: 'Error: oauth2: "unauthorized_client"', errorKind: 'channel_incompatible', ticketExpired: true }
+  findOne(card(), (n) => n.tag === 'input' && n.props['aria-label'] === '授权码').props.onChange({ target: { value: '4/0WrongClient' } })
+  findOne(card(), (n) => n.tag === 'button' && textOf(n) === '提交').props.onClick()
+  await flush()
+  const chanGuide = findOne(card(), (n) => n.props && n.props['data-agy-error-guide'] === 'channel_incompatible')
+  assert.ok(chanGuide)
+  findOne(chanGuide, (n) => n.tag === 'button' && textOf(n) === '改用旧版通道登录').props.onClick()
+  await flush()
+  assert.equal(loginCalls.at(-1).channel, 'legacy')
 
   view.unmount()
 })

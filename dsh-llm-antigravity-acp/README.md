@@ -2,6 +2,9 @@
 
 把本机已登录的 Google Antigravity CLI（`agy`）作为 DeepSeek Harness 的一级模型 provider 接入。模型出现在输入框右下角的模型选择器里，与 DeepSeek、GLM 等直连 provider 同级使用。DSH 和 CLI 分别管理自己的上下文压缩。
 
+**0.4.16**：
+- **升级 Google 账号验证与登录错误引导，支持「验证完成，刷新验证状态」**：新增结构化错误诊断模块（`error-guide`），精准提取括号/转义 JSON 中的 Google 验证与申诉链接并区分账号验证、TOS 封禁、地区受限、授权码失效、通道不兼容、许可受限与网络代理异常；验证指引卡片统一改为 **「验证完成，刷新验证状态」**（`quota({ force: true, recheck: true })`），同步支持识别 `loadCodeAssist` HTTP 200 `ineligibleTiers` 验证要求及验证通过后的自动 `onboardUser` 激活恢复，并在 CLI 未留存凭据时自动给出提示与「重新获取授权链接」兜底按钮。
+
 **0.4.15**：
 - **补齐同步图片计价器（`LlmAdapter.imageRequestPricing()`）与读图容错**：适配 DSH `0.4.x` 的 `TokenMeter` 与 `@deepseek-ai/dsh-spill-policy`，按 Gemini 分块 / Claude 像素口径估算保留图片 token（并对极端尺寸做有限上限收敛），卸载图片与无附件能力路径分别对齐 `[image <id> (offloaded)]` 及宿主 `textOnlyImageText`；主提示路径统一改走容错 `safeReadImage`，损坏或缺失附件时降级占位而不再中断整轮请求。
 - **识别第三方模型硬配额与内容安全拦截**：识别 `agy >= 1.5.32` 的 `Third-party / Third party quota reached...`（带/不带 `⚠` 标记及重置短语）为 `QUOTA` 立即冷却对应池并切号，收紧重置短语判定避免误伤正文引述；识别 `agy >= 1.6.7` 的 `The response was blocked by content safety filters.` 为不可重试 `CONTENT_REFUSED`（标签 `[内容被拒绝]`），直接止损不冷却、不切号。

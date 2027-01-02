@@ -38,6 +38,8 @@ export interface QuotaRequest {
   model?: string
   /** DSH session whose bound account should be preferred, so a pinned conversation keeps its own subscription's numbers. */
   sessionId?: string
+  /** Explicit user recheck from Settings: forces a live verification/auth refresh. */
+  recheck?: boolean
 }
 
 function parseQuotaRequest(value: unknown): QuotaRequest | undefined {
@@ -57,11 +59,14 @@ function parseQuotaRequest(value: unknown): QuotaRequest | undefined {
   if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.trim().length === 0)) {
     throw new TypeError('Invalid antigravity quota request.sessionId')
   }
+  const recheck = (value as Record<string, unknown>).recheck
+  if (recheck !== undefined && typeof recheck !== 'boolean') throw new TypeError('Invalid antigravity quota request.recheck')
   return {
     ...force === undefined ? {} : { force },
     ...typeof accountId === 'string' ? { accountId: accountId.trim() } : {},
     ...typeof model === 'string' ? { model: model.trim() } : {},
     ...typeof sessionId === 'string' ? { sessionId: sessionId.trim() } : {},
+    ...recheck === undefined ? {} : { recheck },
   }
 }
 
@@ -487,9 +492,10 @@ export class AntigravityRemote extends TypertRemoteService {
    */
   quota(request?: QuotaRequest): Promise<QuotaSnapshot> {
     const force = request?.force === true
-    if (request?.accountId !== undefined) return this.options.runtime.quotaFor(request.accountId, force)
+    const recheck = request?.recheck === true
+    if (request?.accountId !== undefined) return this.options.runtime.quotaFor(request.accountId, force, recheck ? { recheck: true } : undefined)
     if (request?.model !== undefined) return this.options.runtime.quotaForModel(request.model, force, request.sessionId)
-    return this.options.runtime.quotaFor(undefined, force)
+    return this.options.runtime.quotaFor(undefined, force, recheck ? { recheck: true } : undefined)
   }
 
   /**

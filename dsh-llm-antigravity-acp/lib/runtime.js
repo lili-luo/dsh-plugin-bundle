@@ -21,6 +21,7 @@ import { ASK_USER_QUESTION_TOOL, buildAskUserQuestionArgs, elicitationResultFrom
 import { AuthRejectedError, inspectCloudCodeAccount, readSubscriptionPlan, sendCloudCodeWarmupPing, VerificationRequiredError, } from "./cloudcode.js";
 import { COMPACT_ENV, ContextProbe, officialWindow } from "./context-window.js";
 import { hasFileSession, loginFiles } from "./credential-files.js";
+import { diagnoseAccountError } from "./error-guide.js";
 import { forgetCachedPlan, readCachedPlan, writeCachedPlan } from "./plan-cache.js";
 import { AGENT_TOOL_PREFIX, formatUnavailableImagePlaceholder, inputPrompt, LOCKED_REPLAY_BUDGET_BYTES, prepareNativeRequest, renderFullToolContracts, renderTranscript, replayPrompt, splitSystem, UNLOCKED_REPLAY_BUDGET_BYTES, } from "./history.js";
 import { labeled } from "./labels.js";
@@ -1092,8 +1093,8 @@ export class AntigravityRuntime {
      * @param force - bypass the cache.
      * @returns the quota snapshot.
      */
-    async quotaFor(accountId, force = false) {
-        return this.quotaForInternal(accountId, force, {});
+    async quotaFor(accountId, force = false, options) {
+        return this.quotaForInternal(accountId, force, options ?? {});
     }
     async quotaForInternal(accountId, force = false, options = {}) {
         const id = accountId
@@ -1118,13 +1119,13 @@ export class AntigravityRuntime {
             };
         }
         const prior = slot.relogin;
-        if (prior && !force) {
+        if (prior && !force && options.recheck !== true) {
             return {
                 status: 'error', updatedAt: new Date(prior.at).toISOString(), groups: [], error: prior.message,
                 ...(prior.notSignedIn ? { notSignedIn: true } : {}),
             };
         }
-        const effectiveForce = force || this.hasElapsedExhaustedBucket(id, Date.now());
+        const effectiveForce = force || options.recheck === true || this.hasElapsedExhaustedBucket(id, Date.now());
         let snapshot;
         try {
             snapshot = await this.quota.readFor(id, accountEnv(slot.layout), effectiveForce, slot.layout);
@@ -1165,6 +1166,15 @@ export class AntigravityRuntime {
             await this.ensureSubscriptionPlan(slot);
         }
         if (snapshot.status === 'ok') {
+            if (slot.email === undefined) {
+                const identity = await this.slotAuthIdentity(slot);
+                if (identity.email !== undefined) {
+                    slot.email = identity.email;
+                    slot.authChannel = identity.authChannel ?? slot.authChannel;
+                    slot.dualChannel = identity.dualChannel;
+                    this.emailRefreshAt = 0;
+                }
+            }
             this.applyQuotaToSlot(slot, snapshot);
             if (options.skipAutoWarmup !== true && this.weeklyWarmup() && !this.disposed) {
                 const pending = pendingWeeklyWarmupFamilies(snapshot, this.weeklyWarmupGroups(), Date.now());
@@ -5413,9 +5423,17 @@ export class AntigravityRuntime {
             child.terminate();
             throw new LlmError(`Antigravity returned no sign-in URL for account "${accountId}".${stderr.length > 0 ? ` ${stderr}` : ''} Run this in a terminal instead: ${command}`, 'AUTH');
         }
-        void child.exited.then(() => { if (this.logins.get(accountId)?.child === child)
-            this.logins.delete(accountId); });
-        this.logins.set(accountId, { child, url, channel: resolved.channel, env: loginEnv });
+        let postUrlStdout = '';
+        const onPostUrlStdout = (chunk) => {
+            postUrlStdout = (postUrlStdout + chunk.toString()).slice(-8192);
+        };
+        child.stdout.on('data', onPostUrlStdout);
+        void child.exited.then(() => {
+            child.stdout.off('data', onPostUrlStdout);
+            if (this.logins.get(accountId)?.child === child)
+                this.logins.delete(accountId);
+        });
+        this.logins.set(accountId, { child, url, channel: resolved.channel, env: loginEnv, stdoutTail: () => postUrlStdout });
         return { accountId, url, command, channel: resolved.channel };
     }
     /** Whether an interactive sign-in is currently pending for any account. */
@@ -5430,8 +5448,15 @@ export class AntigravityRuntime {
      */
     async completeLogin(accountId, code) {
         const session = this.logins.get(accountId);
-        if (session === undefined)
-            return { ok: false, email: undefined, error: 'No sign-in is pending for this account.' };
+        if (session === undefined) {
+            return {
+                ok: false,
+                email: undefined,
+                error: 'No sign-in is pending for this account.',
+                errorKind: 'invalid_code',
+                ticketExpired: true,
+            };
+        }
         const slot = this.slotFor(accountId);
         session.child.stdin.write(`${code.trim()}\n`);
         let timeoutHandle;
@@ -5449,7 +5474,13 @@ export class AntigravityRuntime {
             this.logins.delete(accountId);
         if (outcome === 'timeout') {
             session.child.terminate();
-            return { ok: false, email: undefined, error: 'The sign-in did not finish within 120 seconds.' };
+            return {
+                ok: false,
+                email: undefined,
+                error: 'The sign-in did not finish within 120 seconds.',
+                errorKind: 'network_error',
+                ticketExpired: true,
+            };
         }
         if (outcome.code === 0) {
             try {
@@ -5483,12 +5514,35 @@ export class AntigravityRuntime {
             if (this.clearSlotAuthState(slot, { keepEmail: true }))
                 this.notifyModelsChanged();
         }
+        const stderrText = session.child.stderrTail().trim();
+        const stdoutText = session.stdoutTail().trim();
+        const detail = stderrText.length > 0 && stdoutText.length > 0 && !stderrText.includes(stdoutText)
+            ? `${stderrText}\n${stdoutText}`
+            : (stderrText.length > 0 ? stderrText : stdoutText);
+        const exitLabel = outcome.code !== null
+            ? `code ${String(outcome.code)}`
+            : `signal ${String(outcome.signal ?? 'unknown')}`;
+        const rawError = ok ? undefined : `agy exited with ${exitLabel} ${detail}`.trim();
+        const diagnosis = rawError !== undefined ? diagnoseAccountError(rawError) : undefined;
+        if (!ok && diagnosis?.kind === 'verification_required' && slot.email !== undefined) {
+            slot.verification = {
+                message: diagnosis.summary,
+                url: diagnosis.actionUrl ?? slot.verification?.url,
+                at: Date.now(),
+            };
+        }
         return {
             ok,
             email: slot.email,
             ...(slot.authChannel !== undefined ? { authChannel: slot.authChannel } : {}),
             ...(slot.dualChannel ? { dualChannel: true } : {}),
-            error: ok ? undefined : `agy exited with code ${String(outcome.code)} ${session.child.stderrTail()}`.trim(),
+            error: rawError,
+            ...(diagnosis !== undefined ? {
+                errorKind: diagnosis.kind,
+                ...(diagnosis.actionUrl !== undefined ? { actionUrl: diagnosis.actionUrl } : {}),
+                ...(diagnosis.learnMoreUrl !== undefined ? { learnMoreUrl: diagnosis.learnMoreUrl } : {}),
+                ticketExpired: true,
+            } : {}),
         };
     }
     /**
@@ -5835,7 +5889,7 @@ function isVerificationFailure(error) {
     if (error?.code === 'VALIDATION_REQUIRED')
         return true;
     const message = error instanceof Error ? error.message : String(error ?? '');
-    return /VALIDATION_REQUIRED|verify your account/i.test(message);
+    return /VALIDATION_REQUIRED|verify your account|account verification is required/i.test(message);
 }
 /**
  * Record or clear one account's pending verification from a quota snapshot.
@@ -5871,8 +5925,12 @@ export function mapError(error) {
     if (/the response was blocked by content safety filters/i.test(message)) {
         return new LlmError(labeled('CONTENT_REFUSED', message), 'CONTENT_REFUSED', { cause: error });
     }
-    if (/VALIDATION_REQUIRED|verify your account/i.test(message)) {
-        return new LlmError(`${message} Open Settings → Antigravity and use "Verify" on the account card to finish Google account verification.`, 'AUTH', { cause: error });
+    if (/VALIDATION_REQUIRED|verify your account|account verification is required/i.test(message)) {
+        const diag = diagnoseAccountError(message);
+        const linkHint = diag.actionUrl !== undefined && !message.includes(diag.actionUrl)
+            ? ` (${diag.actionUrl})`
+            : '';
+        return new LlmError(`${message}${linkHint} Open Settings → Antigravity and use "Verify" on the account card to finish Google account verification.`, 'AUTH', { cause: error });
     }
     if (/authentication required|not (?:signed|logged) in|unauthenticated|sign in|\binvalid_grant\b|\bSUBSCRIPTION_REQUIRED\b|\bunauthorized_client\b|\binvalid_client\b|\bGOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT\b|\bUNSUPPORTED_CLIENT\b|you do not have a valid license of this product/i.test(message)) {
         return new LlmError(labeled('AUTH', message), 'AUTH', { cause: error });

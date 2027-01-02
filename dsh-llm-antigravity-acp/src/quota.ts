@@ -16,6 +16,7 @@ import type { CatalogModel } from './catalog.ts'
 import {
   AuthRejectedError,
   inspectCloudCodeAccount,
+  parseVerificationRequired,
   VerificationRequiredError,
   type CloudCodeTransport,
   type SubscriptionTier,
@@ -639,11 +640,24 @@ export class QuotaReader {
       this.cached.set(accountId, { snapshot, at: Date.now() })
       return snapshot
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const groups = this.cached.get(accountId)?.snapshot.groups ?? []
+      const verification = parseVerificationRequired(message)
+      if (verification !== undefined) {
+        return {
+          status: 'error',
+          updatedAt: new Date().toISOString(),
+          groups,
+          error: verification.message,
+          verificationRequired: true,
+          ...(verification.verificationUrl !== undefined ? { verificationUrl: verification.verificationUrl } : {}),
+        }
+      }
       return {
         status: 'error',
         updatedAt: new Date().toISOString(),
-        groups: this.cached.get(accountId)?.snapshot.groups ?? [],
-        error: error instanceof Error ? error.message : String(error),
+        groups,
+        error: message,
       }
     }
   }

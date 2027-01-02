@@ -1133,6 +1133,25 @@ window.__ModuleLoader__.load({
       '.dsh-agy-account-error{font-size:12px;color:var(--dsw-alias-state-error-primary);padding:6px 10px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);border-radius:var(--dsw-radius-sm)}',
       '.dsh-agy-error-text{color:var(--dsw-alias-state-error-primary);font-size:12px;white-space:normal}',
       '.dsh-agy-ticket{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);border:0.5px solid var(--dsw-alias-settings-card-stroke)}',
+      '.dsh-agy-guide{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);border:0.5px solid var(--dsw-alias-settings-card-stroke);white-space:normal}',
+      '.dsh-agy-guide-warn{background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-module-platform));border-color:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 32%, transparent)}',
+      '.dsh-agy-guide-error{background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, var(--dsw-alias-bg-module-platform));border-color:color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent)}',
+      '.dsh-agy-guide-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+      '.dsh-agy-guide-title{display:inline-flex;align-items:center;gap:6px;font-size:13px;line-height:19px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.dsh-agy-guide-warn .dsh-agy-guide-title{color:var(--dsw-alias-state-warn-label, #b45309)}',
+      '.dsh-agy-guide-error .dsh-agy-guide-title{color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-agy-guide-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-agy-guide-note{font-size:11.5px;line-height:17px;padding:6px 9px;border-radius:var(--dsw-radius-sm);background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);color:var(--dsw-alias-state-warn-label, #b45309)}',
+      '.dsh-agy-guide-steps{margin:0;padding:8px 10px 8px 26px;border-radius:var(--dsw-radius-sm);background:color-mix(in srgb, var(--dsw-alias-bg-layer-3) 72%, transparent);border:0.5px solid var(--dsw-alias-border-l2);display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary)}',
+      '.dsh-agy-guide-steps li{margin:0;padding-left:2px}',
+      '.dsh-agy-guide-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}',
+      '.dsh-agy-guide-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
+      '.dsh-agy-guide-learn{font-size:11.5px;line-height:18px;color:var(--dsw-alias-link);text-decoration:none}',
+      '@media(hover:hover){.dsh-agy-guide-learn:hover{text-decoration:underline}}',
+      '.dsh-agy-guide-toggle{border:0;background:transparent;padding:0;font:inherit;font-size:11.5px;line-height:18px;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;gap:4px;outline:none}',
+      '@media(hover:hover){.dsh-agy-guide-toggle:hover{color:var(--dsw-alias-label-primary)}}',
+      '.dsh-agy-guide-raw-box{display:flex;align-items:flex-start;gap:6px;padding:8px 10px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-3);border:0.5px solid var(--dsw-alias-border-l2)}',
+      '.dsh-agy-guide-raw{flex:1 1 auto;min-width:0;margin:0;font-family:var(--dsw-font-family-mono,ui-monospace,SFMono-Regular,Menlo,monospace);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;white-space:pre-wrap}',
       '.dsh-agy-channel-tabs{display:inline-flex;align-items:center;gap:2px;align-self:flex-start;max-width:100%;padding:2px;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-3);border:0.5px solid var(--dsw-alias-border-l2)}',
       '.dsh-agy-channel-tab{box-sizing:border-box;border:0;border-radius:var(--dsw-radius-xs);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:18px;padding:2px 9px;white-space:nowrap;cursor:pointer;outline:none;transition:background 120ms ease,color 120ms ease}',
       '.dsh-agy-channel-tab[aria-pressed="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-weight:500;box-shadow:0 0 0 0.5px var(--dsw-alias-border-l2)}',
@@ -1829,6 +1848,599 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    const GOOGLE_CLOUD_SUPPORT_URL = 'https://console.cloud.google.com/support'
+
+    const unescapeErrorUrls = (raw) => String(raw || '')
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=')
+      .replace(/\\u003f/gi, '?')
+      .replace(/&amp;/gi, '&')
+
+    /** Trim unmatched wrapper punctuation around CLI-embedded URLs, e.g. `(https://...&authuser)`. */
+    const sanitizeExtractedUrl = (candidate) => {
+      let out = unescapeErrorUrls(candidate).trim()
+      for (;;) {
+        if (out.length === 0) return ''
+        const last = out[out.length - 1]
+        if (last === ')' || last === ']' || last === '}') {
+          const open = last === ')' ? '(' : last === ']' ? '[' : '{'
+          let opens = 0
+          let closes = 0
+          for (let i = 0; i < out.length; i += 1) {
+            if (out[i] === open) opens += 1
+            else if (out[i] === last) closes += 1
+          }
+          if (closes > opens) {
+            out = out.slice(0, -1)
+            continue
+          }
+          break
+        }
+        if (last === '.' || last === ',' || last === ';' || last === '"' || last === "'" || last === '>' || last === '\\') {
+          out = out.slice(0, -1)
+          continue
+        }
+        break
+      }
+      return out
+    }
+
+    const httpsHostOf = (value) => {
+      const cleaned = sanitizeExtractedUrl(value)
+      if (!cleaned) return ''
+      if (typeof URL === 'function') {
+        try {
+          const parsed = new URL(cleaned)
+          return parsed.protocol === 'https:' ? parsed.hostname.toLowerCase() : ''
+        } catch {
+          return ''
+        }
+      }
+      const match = /^https:\/\/([a-z0-9.-]+)(?::\d+)?(?:[/?#]|$)/i.exec(cleaned)
+      if (!match) return ''
+      const host = match[1].toLowerCase()
+      return host.includes('..') || host.startsWith('.') || host.endsWith('.') ? '' : host
+    }
+
+    const isAllowedGoogleUrl = (value, excludeSupport = false) => {
+      const host = httpsHostOf(value)
+      if (!host) return false
+      if (excludeSupport && host === 'support.google.com') return false
+      return host === 'google.com' || host.endsWith('.google.com')
+    }
+
+    const extractGoogleErrorUrls = (rawText) => {
+      const text = unescapeErrorUrls(rawText)
+      let verificationUrl = ''
+      let appealUrl = ''
+      let learnMoreUrl = ''
+      const matches = text.match(/https:\/\/[^\s"'<>\\]+/g) || []
+      for (const match of matches) {
+        const cleaned = sanitizeExtractedUrl(match)
+        const host = httpsHostOf(cleaned)
+        if (!host || !(host === 'google.com' || host.endsWith('.google.com'))) continue
+        if (host === 'accounts.google.com') {
+          if (!verificationUrl) verificationUrl = cleaned
+        } else if (host === 'console.cloud.google.com' || /appeal|suspension|contact/i.test(cleaned)) {
+          if (!appealUrl) appealUrl = cleaned
+        } else if (host === 'support.google.com') {
+          if (!learnMoreUrl) learnMoreUrl = cleaned
+        } else if (!verificationUrl) {
+          verificationUrl = cleaned
+        }
+      }
+      return { verificationUrl, appealUrl, learnMoreUrl }
+    }
+
+    /** Extract plain error string from either a string or a structured row-error object. */
+    const rowErrorText = (err) => {
+      if (!err) return ''
+      if (typeof err === 'string') return err
+      if (typeof err === 'object' && typeof err.raw === 'string') return err.raw
+      if (typeof err === 'object' && typeof err.message === 'string') return err.message
+      return String(err)
+    }
+
+    /**
+     * Classify a login, quota, or CLI error into a structured client diagnosis.
+     * Prefers structured hints from newer hosts (`errorKind`, `actionUrl`) while
+     * still diagnosing raw stderr strings from older hosts or thrown exceptions.
+     */
+    const diagnoseAccountError = (rawError, hints = {}) => {
+      const raw = rowErrorText(rawError).trim()
+      const urls = extractGoogleErrorUrls(raw)
+      const hintKind = hints && typeof hints.kind === 'string' && hints.kind !== 'unknown' ? hints.kind : ''
+      const hintUrl = hints && typeof hints.actionUrl === 'string' && isAllowedGoogleUrl(hints.actionUrl, false)
+        ? sanitizeExtractedUrl(hints.actionUrl)
+        : ''
+      const hintLearnMore = hints && typeof hints.learnMoreUrl === 'string' && isAllowedGoogleUrl(hints.learnMoreUrl, false)
+        ? sanitizeExtractedUrl(hints.learnMoreUrl)
+        : ''
+      let kind = hintKind
+      if (!kind) {
+        if (/\bTOS_VIOLATION(?:_CONTACT_SUPPORT)?\b|\bTERMS_OF_SERVICE_VIOLATION\b|\bPOLICY_VIOLATION\b|\bABUSE_DETECTED\b|\bACCOUNT_SUSPENDED\b|\bACCOUNT_BANNED\b|\bACCOUNT_DISABLED\b|\bUSER_DISABLED\b|violation of (?:the )?terms of service|service has been disabled in this account|account (?:has been |is )?(?:banned|suspended|disabled)/i.test(raw)) kind = 'tos_violation'
+        else if (/\bVALIDATION_REQUIRED\b|account verification is required|verify your account|further action is required/i.test(raw)) kind = 'verification_required'
+        else if (/\bUNSUPPORTED_LOCATION\b|\bLOCATION_NOT_ELIGIBLE\b|\bRESTRICTED_NETWORK\b|not (?:currently )?available in your location|region unsupported|location is not supported|location is not eligible/i.test(raw)) kind = 'region_blocked'
+        else if (/\bRESTRICTED_AGE\b|verify your age|age verification|age requirement/i.test(raw)) kind = 'age_restricted'
+        else if (/\bSUBSCRIPTION_REQUIRED\b|\bGEMINI_ENTERPRISE_LICENSE_REQUIRED\b|you do not have a valid license of this product/i.test(raw)) kind = 'license_required'
+        else if (/\bINELIGIBLE_ACCOUNT\b|\bACCOUNT_NOT_ELIGIBLE_FOR_FREE_TIER\b|\bUSER_PROJECT_DENIED\b|\bDASHER_USER\b|\bRESTRICTED_DASHER_USER\b|\bNON_USER_ACCOUNT\b|\bBYOID_USER\b|account ineligible|not eligible for|no available plan|select another available plan/i.test(raw)) kind = 'ineligible_account'
+        else if (/\bunauthorized_client\b|\binvalid_client\b|\bGOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT\b|\bUNSUPPORTED_CLIENT\b|\bPLAN_SCOPES_REFUSED\b|\binvalid_scope\b|insufficient authentication scopes/i.test(raw)) kind = 'channel_incompatible'
+        else if (/\binvalid_grant\b|malformed auth code|invalid or missing state parameter|oauth state mismatch|token exchange failed|failed to exchange code for token|oauth callback error|no sign-in is pending|(?:auth(?:orization)?\s+code|\bcode\s+(?:is|was|has)\b)[^\n]{0,30}(?:expired|already(?:\s+been)?\s+used|invalid)|bad request/i.test(raw)) kind = 'invalid_code'
+        else if (/\bUNAUTHENTICATED\b|invalid authentication credentials|token.*(?:expired|revoked)|not logged into antigravity|account is not signed in|silent auth failed|triggering interactive oauth|please sign in to view account usage/i.test(raw)) kind = 'auth_expired'
+        else if (/proxyconnect|could(?:n't| not) connect to (?:proxy|server)|failed to connect to .* port|ECONNREFUSED|proxy.*unreachable/i.test(raw)) kind = 'proxy_unreachable'
+        else if (/ETIMEDOUT|ENOTFOUND|ECONNRESET|connection reset|dial tcp|tls:|x509:|unexpected eof|did not finish within|returned no sign-in url|timed out|network error/i.test(raw)) kind = 'network_error'
+        else if (/\bRESOURCE_EXHAUSTED\b|\bINSUFFICIENT_G1_CREDITS_BALANCE\b|\bGEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED\b|\bBILLING_ACCOUNT_SPEND_LIMIT_EXCEEDED\b|exhausted your capacity|quota (?:reached|exceeded)|rate.?limit|too many requests|\bHTTP 429\b|\(code 429\)/i.test(raw)) kind = 'quota_exhausted'
+        else kind = 'unknown'
+      }
+      let actionUrl = hintUrl
+      let actionUrlIsFallback = false
+      if (!actionUrl) {
+        if (kind === 'verification_required') actionUrl = urls.verificationUrl
+        else if (kind === 'tos_violation') {
+          const direct = urls.appealUrl || urls.learnMoreUrl
+          actionUrl = direct || GOOGLE_CLOUD_SUPPORT_URL
+          actionUrlIsFallback = !direct
+        } else if (kind === 'age_restricted' || kind === 'ineligible_account') {
+          actionUrl = urls.verificationUrl || urls.learnMoreUrl
+        } else {
+          actionUrl = urls.verificationUrl || urls.appealUrl || urls.learnMoreUrl
+        }
+      } else if (kind === 'tos_violation' && actionUrl === GOOGLE_CLOUD_SUPPORT_URL && !urls.appealUrl && !urls.learnMoreUrl) {
+        actionUrlIsFallback = true
+      }
+      const learnMoreUrl = (hintLearnMore || urls.learnMoreUrl || '') !== actionUrl
+        ? (hintLearnMore || urls.learnMoreUrl || '')
+        : ''
+      return {
+        kind,
+        actionUrl,
+        actionUrlIsFallback,
+        learnMoreUrl,
+        raw,
+        channel: (hints && hints.channel) || 'unified',
+        source: (hints && hints.source) || 'generic',
+      }
+    }
+
+    /** Whether a row error should render as a rich recovery guide rather than a one-line form alert. */
+    const isRichRowError = (err) => {
+      if (!err) return false
+      if (typeof err === 'object') return true
+      const raw = String(err).trim()
+      if (!raw) return false
+      const diag = diagnoseAccountError(raw)
+      if (diag.kind !== 'unknown' || diag.actionUrl) return true
+      return /agy exited with (?:code|signal)|Error:|HTTP \d{3}/i.test(raw)
+    }
+
+    /** Open an external verification or appeal link safely in a new tab. */
+    const openExternalUrl = (url) => {
+      if (url && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(url, '_blank', 'noopener,noreferrer')
+        return true
+      }
+      return false
+    }
+
+    /**
+     * Collapsible raw error block so technical CLI stderr stays one click away
+     * without drowning the actionable recovery instructions.
+     */
+    function CollapsibleRawError(props) {
+      const [expanded, setExpanded] = React.useState(false)
+      const text = String(props.text || '').trim()
+      const learnMoreUrl = String(props.learnMoreUrl || '').trim()
+      if (!text && !learnMoreUrl) return null
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { className: 'dsh-agy-guide-foot' },
+          text ? h('button', {
+            type: 'button',
+            className: 'dsh-agy-guide-toggle',
+            'aria-expanded': expanded,
+            'data-agy-raw-toggle': 'true',
+            onClick: () => setExpanded((prev) => !prev),
+          }, expanded ? t('Hide raw error', '收起原始报错') : t('Show raw error', '查看原始报错'), miniChevron(expanded)) : h('span'),
+          learnMoreUrl ? h('a', {
+            href: learnMoreUrl,
+            target: '_blank',
+            rel: 'noreferrer',
+            className: 'dsh-agy-guide-learn',
+            'data-agy-guide-learn': 'true',
+          }, t('Learn more ↗', '了解详情 ↗')) : null),
+        text && expanded ? h('div', { className: 'dsh-agy-guide-raw-box', 'data-agy-raw-error': 'true' },
+          h('pre', { className: 'dsh-agy-guide-raw' }, text),
+          h(CopyButton, { kind: 'raw-error', text, label: t('Copy raw error', '复制原始报错') })) : null)
+    }
+
+    /**
+     * Copy button styled as a regular labeled SmallButton with temporary
+     * "Copied" confirmation (used alongside "Open verification page").
+     */
+    function CopyActionButton(props) {
+      const [copied, setCopied] = React.useState(false)
+      const timer = React.useRef(null)
+      React.useEffect(() => () => {
+        if (timer.current !== null) {
+          clearTimeout(timer.current)
+          timer.current = null
+        }
+      }, [])
+      const onCopy = () => {
+        if (copied) return
+        void copyText(props.text).then((ok) => {
+          if (!ok) return
+          setCopied(true)
+          if (timer.current !== null) clearTimeout(timer.current)
+          timer.current = setTimeout(() => {
+            timer.current = null
+            setCopied(false)
+          }, 1500)
+        })
+      }
+      return h(SmallButton, {
+        className: 'dsh-agy-btn-row',
+        'data-agy-copy-action': props.kind || 'link',
+        'data-copied': copied ? 'true' : undefined,
+        onClick: onCopy,
+      }, copied ? t('Copied', '已复制') : props.label)
+    }
+
+    /**
+     * Rich actionable error & verification guide styled with DSH theme tokens.
+     * Covers login failures, 403 / 200 verification blocks, TOS suspensions,
+     * region blocks, expired auth codes, channel mismatches, license/eligibility
+     * denials, and proxy/network errors.
+     */
+    function AccountErrorGuide(props) {
+      const diag = props.diagnosis
+      const isSignedIn = props.signedIn === true
+      const isLoginFlow = props.context === 'login' || !isSignedIn
+      const busy = props.busy === true
+      const loading = props.loading === true
+      const kind = diag.kind || 'unknown'
+      const actionUrl = diag.actionUrl || ''
+      const learnMoreUrl = diag.learnMoreUrl || ''
+      const channel = diag.channel === 'legacy' ? 'legacy' : 'unified'
+      const altChannel = channel === 'legacy' ? 'unified' : 'legacy'
+
+      const isWarn = kind === 'verification_required' || kind === 'region_blocked'
+        || kind === 'age_restricted' || kind === 'invalid_code' || kind === 'channel_incompatible'
+        || kind === 'quota_exhausted'
+
+      let title = t('Sign-in or account error', '登录或账号操作失败')
+      let desc = t('The CLI returned an error. Review the steps below or inspect the raw details.', 'Antigravity 返回了错误，请按下方指引排查或展开查看原始报错。')
+      let steps = []
+      let linkCopyLabel = t('Copy link', '复制链接')
+      let openLabel = t('Open link', '打开链接')
+      let fallbackNotice = ''
+
+      if (kind === 'verification_required') {
+        title = t('Google account verification required', '需要完成 Google 账号验证')
+        desc = t(
+          'Google flagged this account for security verification before allowing access to your Antigravity plan (not a plugin bug).',
+          'Google 风控要求先完成安全/手机号验证，验证通过前会暂停该账号的 Antigravity 个人版访问（并非插件故障）。',
+        )
+        openLabel = t('Open verification page', '打开验证页面')
+        linkCopyLabel = t('Copy verification link', '复制验证链接')
+        steps = [
+          actionUrl
+            ? t(
+              'Open the verification link below, or copy and paste it into the browser profile already signed into this exact Google account.',
+              '点击「打开验证页面」，或「复制验证链接」粘贴到已登录该 Google 账号的浏览器窗口中打开（多账号/指纹浏览器请勿在其他账号窗口中打开）。',
+            )
+            : t(
+              'Click "Get link" / recheck to fetch the latest Google verification URL, or open accounts.google.com in the browser signed into this account to check security alerts.',
+              '点击「获取验证链接」或下方重新检查以拉取最新验证地址；也可在已登录该账号的浏览器打开 accounts.google.com 查看安全验证提醒。',
+            ),
+          t(
+            'Complete the SMS / identity confirmation on Google. If Google keeps blocking it, switch to a stable proxy in a supported region.',
+            '按 Google 页面提示完成短信验证码或安全确认；若验证页持续被拦，建议切换到该账号常用且支持地区的稳定代理节点。',
+          ),
+          isLoginFlow
+            ? t(
+              'After verification succeeds in your browser, click "Verified, refresh status" below to refresh verification status and finish signing in.',
+              '验证通过后，点击下方「验证完成，刷新验证状态」即可刷新验证状态并自动完成该账号登录与恢复调度。',
+            )
+            : t(
+              'After verification succeeds in your browser, click "Verified, refresh status" below to restore scheduling immediately.',
+              '验证通过后，回到此处点击下方「验证完成，刷新验证状态」即可自动恢复该账号调度。',
+            ),
+        ]
+      } else if (kind === 'tos_violation') {
+        title = t('Account suspended (TOS violation)', '账号因违反服务条款被停用')
+        desc = t(
+          'Google disabled Antigravity / Cloud Code on this account for a Terms of Service violation. Waiting for cooldown will not restore it.',
+          'Google 判定该账号违反服务条款（TOS_VIOLATION）并停用了服务，等待冷却不会自动恢复。',
+        )
+        openLabel = diag.actionUrlIsFallback ? t('Open Google Cloud Support', '打开官方申诉支持页') : t('Open appeal page', '前往申诉')
+        linkCopyLabel = t('Copy appeal link', '复制申诉链接')
+        if (diag.actionUrlIsFallback) {
+          fallbackNotice = t(
+            'Google did not return a direct appeal link in this response; use Google Cloud Support below to request manual review.',
+            '上游未返回直达申诉链接，可通过下方 Google Cloud Support 官方入口申请人工复核。',
+          )
+        }
+        steps = [
+          t(
+            'Open or copy the appeal/support link below in the browser signed into this Google account.',
+            '点击「前往申诉」或复制链接，在已登录该 Google 账号的浏览器中打开官方支持/申诉页面。',
+          ),
+          t(
+            'Submit a manual review request (Google usually allows one appeal; avoid unstable datacenter IPs afterward).',
+            '按页面说明提交人工复核申诉（通常仅有一次解封机会，恢复后建议避免高风险机房 IP）。',
+          ),
+          t(
+            'Once restored, click recheck or sign in again; otherwise disable/remove this account and use another one.',
+            '申诉解封后再回到此处重新检查或重新登录；若不申诉，建议停用/删除该账号并切换其他账号。',
+          ),
+        ]
+      } else if (kind === 'region_blocked') {
+        title = t('Region not supported (UNSUPPORTED_LOCATION)', '当前代理地区不支持 Antigravity')
+        desc = t(
+          'Google rejected requests from the current egress IP location. The account itself is usually fine.',
+          'Google 拒绝了当前出口 IP 所在地区的访问（UNSUPPORTED_LOCATION），通常是代理节点地区受限，而非账号本身异常。',
+        )
+        steps = [
+          t(
+            'Use a proxy node in a supported region (e.g. US, Singapore, Japan, Taiwan; avoid Mainland China / Hong Kong).',
+            '将代理节点切换到 Google Antigravity 支持的地区（推荐美国、新加坡、日本、台湾等，避开香港/中国大陆等受限节点）。',
+          ),
+          t(
+            'Click "Edit proxy" to configure a dedicated proxy for this account, or switch your system proxy.',
+            '点击下方「更换代理」为该账号单独配置支持地区的代理，或切换本地全局代理节点。',
+          ),
+          t(
+            'After switching nodes, retry sign-in or click "Recheck".',
+            '切换完成后，重新获取授权链接登录或点击「重新检查」即可恢复。',
+          ),
+        ]
+      } else if (kind === 'invalid_code' && isLoginFlow) {
+        title = t('Authorization code invalid or expired', '授权码无效或已过期')
+        desc = t(
+          'Google OAuth codes are single-use and expire within a few minutes. A failed or timed-out submission invalidates the code.',
+          'Google OAuth 授权码为一次性且有效期仅几分钟，提交失败、重复提交或超时后旧授权码即作废。',
+        )
+        steps = [
+          t(
+            'Click "Get new sign-in link" below to start a fresh OAuth session.',
+            '点击下方「重新获取授权链接」重新启动一次登录流程（旧链接与旧授权码不可复用）。',
+          ),
+          t(
+            'Authorize in the browser and copy the full new code without extra spaces or line breaks.',
+            '在浏览器重新授权后，完整复制页面显示的新授权码（注意不要漏字或夹带多余字符）。',
+          ),
+          t(
+            'Paste and click "Submit" promptly.',
+            '尽快粘贴到输入框中并点击「提交」。',
+          ),
+        ]
+      } else if (kind === 'auth_expired' || (kind === 'invalid_code' && !isLoginFlow)) {
+        title = t('Account credential expired or revoked', '账号登录凭据已失效')
+        desc = t(
+          'The stored Google OAuth token was expired, revoked (invalid_grant / 401), or cleared locally and cannot refresh automatically.',
+          '当前账号保存的 Google OAuth 凭据已过期、被撤销（invalid_grant / 401）或本地缺失，无法自动续期。',
+        )
+        steps = [
+          t(
+            'Click "Sign in again" below to re-authorize this account via the Unified (2.40+) channel.',
+            '点击下方「重新登录」，推荐通过 Unified (2.40+) 通道重新完成 Google 授权。',
+          ),
+          t(
+            'Make sure you pick the same Google account in your browser when re-authorizing.',
+            '在浏览器授权时确认选择了原 Google 账号（避免误授权到其他账号）。',
+          ),
+        ]
+      } else if (kind === 'channel_incompatible') {
+        title = t('OAuth channel incompatible or scopes refused', '授权通道不兼容或权限未完整授予')
+        desc = t(
+          'Google rejected this OAuth client channel or required scopes (e.g. unauthorized_client / GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT).',
+          'Google 拒绝了当前授权客户端或权限范围（例如 unauthorized_client 或客户端条款不兼容）。',
+        )
+        steps = [
+          t(
+            'Ensure every requested permission checkbox is ticked on the Google consent page.',
+            '在 Google 授权确认页务必勾选全部所需权限，切勿漏选。',
+          ),
+          t(
+            'Try switching between Unified (2.40+) and Legacy channels below, or run `agy update` to update the CLI.',
+            '尝试点击下方切换另一授权通道（Unified 2.40+ / 旧版）重新登录，或在终端执行 `agy update` 升级 CLI。',
+          ),
+        ]
+      } else if (kind === 'age_restricted') {
+        title = t('Google age verification required', '需要完成 Google 年龄验证')
+        desc = t(
+          'Google requires age confirmation (18+) before enabling Antigravity for this account.',
+          'Google 要求确认该账号满足使用 Antigravity 的年龄条件（通常需年满 18 周岁）。',
+        )
+        openLabel = t('Open verification page', '打开验证页面')
+        linkCopyLabel = t('Copy verification link', '复制验证链接')
+        steps = [
+          t(
+            'Complete age verification in your Google Account settings (or via the link above).',
+            '在浏览器打开验证链接（或前往 myaccount.google.com 个人信息页）完成年龄验证。',
+          ),
+          t(
+            'Once confirmed, retry sign-in below or switch to another verified Google account.',
+            '完成验证后回到此处重新登录，或换用其他已通过验证的 Google 账号。',
+          ),
+        ]
+      } else if (kind === 'license_required' || kind === 'ineligible_account') {
+        title = t('Account not eligible or license required', '账号暂无可用 Antigravity 计划或资格受限')
+        desc = t(
+          'This Google account currently lacks an eligible Antigravity / Gemini plan (common on unmanaged Workspace/EDU accounts or expired licenses).',
+          '该 Google 账号当前没有可用的 Antigravity 计划或有效许可（常见于未由管理员开通权限的 Workspace / 学校账号，或订阅已过期）。',
+        )
+        steps = [
+          t(
+            'For Workspace / school / corporate accounts, ask your admin to enable Antigravity / Gemini Code Assist, or use a personal Gmail account.',
+            '如为 Workspace / 公司 / 学校账号，请联系管理员开启 Antigravity / Gemini 许可；或改用个人 Gmail 账号。',
+          ),
+          t(
+            'If you just subscribed or renewed, wait a few minutes and retry sign-in or click "Recheck".',
+            '如刚刚开通或续费订阅，请稍等几分钟生效后再重新登录或点击「重新检查」。',
+          ),
+        ]
+      } else if (kind === 'quota_exhausted') {
+        title = t('Quota or capacity temporarily exhausted (429)', '模型额度或容量暂时耗尽（429）')
+        desc = t(
+          'This is a temporary rate limit or quota exhaustion — your account is not banned and does not need re-login.',
+          '当前模型触发临时限流或额度耗尽（HTTP 429），账号本身未被封禁，也无需重新登录。',
+        )
+        steps = [
+          t(
+            'Wait for the cooldown/reset window, or switch to another model or account in the pool.',
+            '等待冷却/重置窗口恢复，或暂时切换其他模型/号池中的其他账号。',
+          ),
+        ]
+      } else if (kind === 'proxy_unreachable' || kind === 'network_error') {
+        title = t('Proxy or network connection failed', '代理或网络连接失败')
+        desc = t(
+          'Could not reach Google OAuth or API servers. Check whether your local proxy is running and reachable.',
+          '连接 Google 授权或接口服务器失败/超时，通常是本地代理未启动、端口有误或节点丢包超时。',
+        )
+        steps = [
+          t(
+            'Verify your local proxy service is running, or click "Edit proxy" to review proxy settings.',
+            '确认本地代理软件已启动；点击「更换代理」可核对代理地址配置。',
+          ),
+          t(
+            'Switch to a lower-latency node if connections time out or reset, then retry.',
+            '若节点超时或握手失败，切换更稳定的节点后再重试。',
+          ),
+        ]
+      } else {
+        title = t('Sign-in did not complete', '登录未能完成')
+        desc = t(
+          'Antigravity CLI exited with an error. Check your proxy/network and try starting a fresh sign-in.',
+          'Antigravity CLI 返回了异常退出。请确认网络与代理正常后重新获取授权链接重试，或展开下方查看完整报错。',
+        )
+        steps = [
+          t(
+            'Check that your proxy reaches accounts.google.com and is in a supported region.',
+            '确认当前代理能正常访问 Google 且地区受支持。',
+          ),
+          t(
+            'Click "Get new sign-in link" below to retry with a fresh authorization code.',
+            '点击下方「重新获取授权链接」重新走一遍登录流程。',
+          ),
+        ]
+      }
+
+      const showLinkRow = !!actionUrl
+      const showRefreshVerify = kind === 'verification_required' && typeof props.onRecheck === 'function'
+      const showVerifyReloginFallback = showRefreshVerify && props.allowReloginFallback === true && typeof props.onLogin === 'function'
+      const needsSignInAction = !showRefreshVerify && (isLoginFlow || kind === 'auth_expired' || (kind === 'invalid_code' && !isLoginFlow))
+      return h('div', {
+        role: 'alert',
+        className: `dsh-agy-guide ${isWarn ? 'dsh-agy-guide-warn' : 'dsh-agy-guide-error'}`,
+        'data-agy-error-guide': kind,
+        ...(props.panelDataAttr ? { [props.panelDataAttr]: props.panelDataValue || 'panel' } : {}),
+      },
+        h('div', { className: 'dsh-agy-guide-head' },
+          h('span', { className: 'dsh-agy-guide-title' }, title),
+          typeof props.onDismiss === 'function'
+            ? h(SmallButton, {
+              className: 'dsh-agy-btn-mini',
+              disabled: busy,
+              onClick: props.onDismiss,
+            }, t('Dismiss', '关闭'))
+            : null),
+        h('div', { className: 'dsh-agy-guide-desc' }, desc),
+        fallbackNotice ? h('div', { className: 'dsh-agy-guide-note', 'data-agy-guide-fallback': 'true' }, fallbackNotice) : null,
+        props.recheckNote ? h('div', { className: 'dsh-agy-guide-note', 'data-agy-recheck-note': 'true' }, props.recheckNote) : null,
+        showLinkRow ? h('div', {
+          className: 'dsh-agy-ticket-row',
+          'data-agy-ticket': kind === 'verification_required' ? 'verify-link' : 'action-link',
+        },
+          h('a', {
+            href: actionUrl,
+            target: '_blank',
+            rel: 'noreferrer',
+            className: 'dsh-agy-ticket-link',
+          }, actionUrl),
+          h(CopyButton, {
+            kind: 'link',
+            text: actionUrl,
+            label: linkCopyLabel,
+          })) : null,
+        steps.length > 0 ? h('ol', { className: 'dsh-agy-guide-steps', 'data-agy-guide-steps': 'true' },
+          ...steps.map((step, index) => h('li', { key: String(index) }, step))) : null,
+        h('div', { className: 'dsh-agy-guide-actions' },
+          actionUrl ? h(SmallButton, {
+            variant: 'primary',
+            className: 'dsh-agy-btn-row',
+            disabled: busy,
+            'data-agy-guide-open': kind,
+            onClick: () => openExternalUrl(actionUrl),
+          }, openLabel) : null,
+          actionUrl ? h(CopyActionButton, {
+            kind: kind === 'verification_required' ? 'verify-link' : 'action-link',
+            text: actionUrl,
+            label: linkCopyLabel,
+          }) : null,
+          (kind === 'region_blocked' || kind === 'proxy_unreachable' || kind === 'network_error') && typeof props.onEdit === 'function'
+            ? h(SmallButton, {
+              variant: actionUrl ? 'default' : 'primary',
+              className: 'dsh-agy-btn-row',
+              disabled: busy,
+              onClick: props.onEdit,
+            }, t('Edit proxy', '更换代理'))
+            : null,
+          kind === 'channel_incompatible' && typeof props.onLogin === 'function'
+            ? h(SmallButton, {
+              variant: 'primary',
+              className: 'dsh-agy-btn-row',
+              disabled: busy,
+              onClick: () => props.onLogin(altChannel),
+            }, altChannel === 'legacy'
+              ? t('Try Legacy channel', '改用旧版通道登录')
+              : t('Try Unified (2.40+)', '改用 Unified (2.40+) 登录'))
+            : null,
+          showRefreshVerify
+            ? h(SmallButton, {
+              variant: actionUrl ? 'default' : 'primary',
+              className: 'dsh-agy-btn-row',
+              disabled: busy || loading,
+              'data-agy-guide-refresh-verify': 'true',
+              onClick: props.onRecheck,
+            }, loading ? '…' : (actionUrl
+              ? t('Verified, refresh status', '验证完成，刷新验证状态')
+              : t('Get link / refresh status', '获取验证链接 / 刷新验证状态')))
+            : null,
+          showVerifyReloginFallback
+            ? h(SmallButton, {
+              variant: 'default',
+              className: 'dsh-agy-btn-row',
+              disabled: busy,
+              'data-agy-guide-retry-login': 'true',
+              onClick: () => props.onLogin(channel),
+            }, t('Get new sign-in link', '重新获取授权链接'))
+            : null,
+          needsSignInAction && typeof props.onLogin === 'function'
+            ? h(SmallButton, {
+              variant: !actionUrl && kind !== 'region_blocked' && kind !== 'proxy_unreachable' && kind !== 'network_error' && kind !== 'channel_incompatible' ? 'primary' : 'default',
+              className: 'dsh-agy-btn-row',
+              disabled: busy,
+              'data-agy-guide-retry-login': 'true',
+              onClick: () => props.onLogin(channel),
+            }, (kind === 'license_required' || kind === 'ineligible_account')
+              ? t('Sign in with another account', '换其他账号登录')
+              : (!isLoginFlow
+                ? t('Sign in again', '重新登录')
+                : t('Get new sign-in link', '重新获取授权链接')))
+            : null,
+          !isLoginFlow && !showRefreshVerify && kind !== 'tos_violation' && typeof props.onRecheck === 'function'
+            ? h(SmallButton, {
+              variant: actionUrl || needsSignInAction ? 'default' : 'primary',
+              className: 'dsh-agy-btn-row',
+              disabled: busy || loading,
+              onClick: props.onRecheck,
+            }, loading ? '…' : t('Recheck', '重新检查'))
+            : null),
+        (diag.raw || learnMoreUrl) ? h(CollapsibleRawError, { text: diag.raw, learnMoreUrl }) : null)
+    }
+
     // ── Account pool components ────────────────────────────────────────────────
 
     /**
@@ -1911,7 +2523,8 @@ window.__ModuleLoader__.load({
       const needsRelogin = !quotaSaysOk && (row.reloginRequired === true || (!!props.quota && props.quota.reloginRequired === true)) && !needsVerify
       const ticketChannel = ticket ? (ticket.channel === 'legacy' ? 'legacy' : 'unified') : 'unified'
       const canUpgrade = signedIn(row) && row.authChannel === 'legacy' && !needsVerify && !needsRelogin && !ticket
-      const verifyUrl = (props.quota && props.quota.verificationUrl) || row.verificationUrl || ''
+      const verifyUrl = sanitizeExtractedUrl((props.quota && props.quota.verificationUrl) || row.verificationUrl || '')
+      const verifyRawMessage = (props.quota && props.quota.verificationRequired === true && props.quota.error) || row.verificationMessage || ''
       const openVerify = () => {
         if (verifyUrl && typeof window !== 'undefined' && typeof window.open === 'function') {
           window.open(verifyUrl, '_blank', 'noopener,noreferrer')
@@ -1919,6 +2532,10 @@ window.__ModuleLoader__.load({
           props.onRefreshQuota()
         }
       }
+      const rowErrorDiag = props.error && isRichRowError(props.error)
+        ? diagnoseAccountError(props.error, typeof props.error === 'object' ? props.error : { channel: ticket ? ticket.channel : 'unified', source: 'login' })
+        : null
+      const suppressVerifyPanel = !!ticket || (rowErrorDiag !== null && rowErrorDiag.kind === 'verification_required')
       const removeStyle = { padding: '4px 10px', color: 'var(--dsw-alias-state-error-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent)' }
       // Removing the machine account drops this Mac's own login from the list,
       // so it asks once inline before the list is submitted. A declared account
@@ -2047,19 +2664,37 @@ window.__ModuleLoader__.load({
         cooldowns.length > 0 ? h('div', { className: 'dsh-agy-cooldowns' },
           ...cooldowns.map((entry) => h('span', { key: String(entry.family), 'data-agy-cooldown': entry.family },
             t(`${accountFamilyLabel(entry.family)} paused ${cooldownLabel(entry.until)}`, `${accountFamilyLabel(entry.family)} 冷却 ${cooldownLabel(entry.until)}`)))) : null,
-        row.error && !(needsVerify && /VALIDATION_REQUIRED|verify your account/i.test(String(row.error)))
-          ? h('div', { role: 'alert', className: 'dsh-agy-account-error' }, row.error)
+        row.error && !(needsVerify && /VALIDATION_REQUIRED|verify your account|account verification is required/i.test(String(row.error)))
+          ? (isRichRowError(row.error) && !needsRelogin
+            ? h(AccountErrorGuide, {
+              diagnosis: diagnoseAccountError(row.error, { source: 'account' }),
+              signedIn: signedIn(row),
+              context: signedIn(row) ? 'account' : 'login',
+              busy,
+              loading: props.quotaLoading === true,
+              onEdit: () => props.onEdit(),
+              onLogin: (ch) => props.onLogin(ch),
+              onRecheck: () => props.onRefreshQuota(),
+            })
+            : h('div', { role: 'alert', className: 'dsh-agy-account-error' }, row.error))
           : null,
-        needsVerify ? h('div', { role: 'alert', className: 'dsh-agy-ticket', 'data-agy-verify': 'panel' },
-          h('div', { className: 'dsh-agy-row-alert' },
-            t('Google asks you to verify this account before it can serve again. Finish it in the browser, then recheck.',
-              'Google 要求先验证这个账号才能继续使用。在浏览器里完成验证后，点「已验证，重新检查」。')),
-          verifyUrl ? h('div', { className: 'dsh-agy-ticket-row', 'data-agy-ticket': 'verify-link' },
-            h('a', { href: verifyUrl, target: '_blank', rel: 'noreferrer', className: 'dsh-agy-ticket-link' }, verifyUrl),
-            h(CopyButton, { kind: 'link', text: verifyUrl, label: t('Copy verification link', '复制验证链接') })) : null,
-          h('div', { className: 'dsh-agy-inline-row-wrap' },
-            h(SmallButton, { disabled: busy || props.quotaLoading === true, onClick: () => props.onRefreshQuota() },
-              props.quotaLoading === true ? '…' : t('Verified, recheck', '已验证，重新检查')))) : null,
+        needsVerify && !suppressVerifyPanel ? h(AccountErrorGuide, {
+          diagnosis: diagnoseAccountError(verifyRawMessage || 'Verify your account to continue.', {
+            kind: 'verification_required',
+            actionUrl: verifyUrl,
+            source: 'account',
+          }),
+          signedIn: true,
+          context: 'account',
+          panelDataAttr: 'data-agy-verify',
+          panelDataValue: 'panel',
+          recheckNote: props.recheckNote || '',
+          busy,
+          loading: props.quotaLoading === true,
+          onEdit: () => props.onEdit(),
+          onLogin: (ch) => props.onLogin(ch),
+          onRecheck: () => props.onRefreshQuota(),
+        }) : null,
         needsRelogin && !ticket ? h('div', { role: 'alert', className: 'dsh-agy-ticket', 'data-agy-relogin': 'panel' },
           h('div', { className: 'dsh-agy-row-alert' },
             t('Credentials for this account expired or were rejected. Sign in again to restore service.',
@@ -2122,7 +2757,23 @@ window.__ModuleLoader__.load({
             }),
             h(SmallButton, { variant: 'primary', disabled: busy, onClick: () => props.onSubmitCode(), style: { height: 34, padding: '0 14px' } }, running('code') ? '…' : t('Submit', '提交')),
             h(SmallButton, { disabled: busy, onClick: () => props.onCancelLogin(), style: { height: 34, padding: '0 14px' } }, running('cancel') ? '…' : t('Cancel', '取消')))) : null,
-        props.error ? h('div', { role: 'alert', className: 'dsh-agy-row-alert' }, props.error) : null,
+        props.error
+          ? (rowErrorDiag !== null
+            ? h(AccountErrorGuide, {
+              diagnosis: rowErrorDiag,
+              signedIn: signedIn(row),
+              context: typeof props.error === 'object' && props.error.source === 'login' ? 'login' : (signedIn(row) ? 'account' : 'login'),
+              recheckNote: props.recheckNote || '',
+              allowReloginFallback: typeof props.error === 'object' && props.error.needsReloginFallback === true,
+              busy,
+              loading: props.quotaLoading === true,
+              onEdit: () => props.onEdit(),
+              onLogin: (ch) => props.onLogin(ch),
+              onRecheck: () => props.onRefreshQuota(),
+              onDismiss: typeof props.onDismissError === 'function' ? props.onDismissError : undefined,
+            })
+            : h('div', { role: 'alert', className: 'dsh-agy-row-alert' }, rowErrorText(props.error)))
+          : null,
         props.notice ? h('div', { role: 'status', className: 'dsh-agy-row-notice' }, props.notice) : null)
     }
 
@@ -2317,6 +2968,7 @@ window.__ModuleLoader__.load({
       const [codes, setCodes] = React.useState({})
       const [rowErrors, setRowErrors] = React.useState({})
       const [rowNotices, setRowNotices] = React.useState({})
+      const [recheckNotes, setRecheckNotes] = React.useState({})
       const [editingId, setEditingId] = React.useState(null)
       const [editValue, setEditValue] = React.useState('')
       const [editorId, setEditorId] = React.useState(null)
@@ -2461,6 +3113,7 @@ window.__ModuleLoader__.load({
         setPending({ id: row.id, kind: 'login' })
         remember(setRowErrors, row.id, null)
         remember(setRowNotices, row.id, null)
+        remember(setRecheckNotes, row.id, null)
         try {
           const ticket = await props.client.login({ accountId: row.id, channel: nextChannel })
           remember(setTickets, row.id, {
@@ -2473,7 +3126,9 @@ window.__ModuleLoader__.load({
             baselineRelogin: row.reloginRequired === true,
           })
         } catch (error) {
-          remember(setRowErrors, row.id, messageOf(error))
+          const raw = messageOf(error)
+          const diag = diagnoseAccountError(raw, { channel: nextChannel, source: 'login' })
+          remember(setRowErrors, row.id, { ...diag, raw, channel: nextChannel, source: 'login' })
         } finally {
           setPending(null)
         }
@@ -2485,9 +3140,12 @@ window.__ModuleLoader__.load({
           remember(setRowErrors, row.id, t('Paste the authorization code first', '请先粘贴授权码'))
           return
         }
+        const activeTicket = (ticketsRef.current && ticketsRef.current[row.id]) || null
+        const activeChannel = (activeTicket && activeTicket.channel) || 'unified'
         setPending({ id: row.id, kind: 'code' })
         remember(setRowErrors, row.id, null)
         remember(setRowNotices, row.id, null)
+        remember(setRecheckNotes, row.id, null)
         try {
           const result = await props.client.loginCode({ accountId: row.id, code })
           if (result !== null && typeof result === 'object' && result.ok === true) {
@@ -2498,10 +3156,31 @@ window.__ModuleLoader__.load({
             const status = await props.client.status()
             if (typeof props.onStatus === 'function') props.onStatus(status)
           } else {
-            remember(setRowErrors, row.id, (result && result.error) || t('The sign-in did not finish', '登录未完成'))
+            const raw = (result && result.error) || t('The sign-in did not finish', '登录未完成')
+            const diag = diagnoseAccountError(raw, {
+              kind: result && typeof result.errorKind === 'string' ? result.errorKind : undefined,
+              actionUrl: result && typeof result.actionUrl === 'string' ? result.actionUrl : undefined,
+              learnMoreUrl: result && typeof result.learnMoreUrl === 'string' ? result.learnMoreUrl : undefined,
+              channel: activeChannel,
+              source: 'login',
+            })
+            const ended = (result && result.ticketExpired === true)
+              || /agy exited with (?:code|signal)|no sign-in is pending|did not finish within/i.test(raw)
+              || diag.kind !== 'unknown'
+            if (ended) {
+              remember(setTickets, row.id, null)
+              remember(setCodes, row.id, '')
+            }
+            remember(setRowErrors, row.id, { ...diag, raw, channel: activeChannel, source: 'login' })
+            if (diag.kind === 'verification_required' && result && typeof result.email === 'string' && result.email.length > 0) {
+              const status = await props.client.status().catch(() => null)
+              if (status && typeof props.onStatus === 'function') props.onStatus(status)
+            }
           }
         } catch (error) {
-          remember(setRowErrors, row.id, messageOf(error))
+          const raw = messageOf(error)
+          const diag = diagnoseAccountError(raw, { channel: activeChannel, source: 'login' })
+          remember(setRowErrors, row.id, { ...diag, raw, channel: activeChannel, source: 'login' })
         } finally {
           setPending(null)
         }
@@ -2529,15 +3208,61 @@ window.__ModuleLoader__.load({
         return { ...prev, [id]: { ...base, ...patch } }
       })
 
-      const loadAccountQuota = (row, force) => {
+      const loadAccountQuota = (row, force, options) => {
         remember(setQuotaLoading, row.id, true)
-        props.client.quota({ accountId: row.id, force: force === true }).then((snapshot) => {
+        if (force === true) remember(setRecheckNotes, row.id, null)
+        const currentRowError = rowErrors[row.id]
+        const hadLoginVerifyError = currentRowError !== null && typeof currentRowError === 'object'
+          && currentRowError.kind === 'verification_required'
+        const hadBlocker = row.verificationRequired === true || row.reloginRequired === true || hadLoginVerifyError
+        const recheck = (options && options.recheck === true) || (force === true && hadBlocker)
+        const request = { accountId: row.id, force: force === true, ...(recheck ? { recheck: true } : {}) }
+        props.client.quota(request).then(async (snapshot) => {
           setQuotas((prev) => ({ ...prev, [row.id]: snapshot }))
+          let refreshedRow = null
           if (snapshot && (snapshot.verificationRequired === true || row.verificationRequired === true
+            || hadLoginVerifyError
+            || snapshot.reloginRequired === true || row.reloginRequired === true
+            || snapshot.notSignedIn === true
             || (snapshot.status === 'ok' && (snapshot.subscriptionTier || snapshot.availableModels)))) {
-            props.client.status().then((next) => {
+            if (hadLoginVerifyError && typeof props.client.accounts === 'function') {
+              await props.client.accounts().catch(() => null)
+            }
+            const next = await props.client.status().catch(() => null)
+            if (next) {
               if (typeof props.onStatus === 'function') props.onStatus(next)
-            }).catch(() => undefined)
+              if (Array.isArray(next.accounts)) {
+                refreshedRow = next.accounts.find((item) => item && item.id === row.id) || null
+              }
+            }
+          }
+          if (force === true && snapshot) {
+            const stillBlocked = !!(refreshedRow && (refreshedRow.verificationRequired === true
+              || refreshedRow.reloginRequired === true))
+            if (snapshot.status === 'ok' && hadBlocker && !stillBlocked) {
+              remember(setRecheckNotes, row.id, null)
+              remember(setRowErrors, row.id, null)
+              remember(setRowNotices, row.id, (row.verificationRequired === true || hadLoginVerifyError)
+                ? t('Verification passed. This account is back in the pool.', '已通过验证，账号已恢复正常调度。')
+                : t('Recheck passed. This account is back in the pool.', '重新检查通过，账号已恢复正常调度。'))
+            } else if (snapshot.verificationRequired === true || (refreshedRow && refreshedRow.verificationRequired === true)) {
+              const latestVerifyUrl = sanitizeExtractedUrl((snapshot && snapshot.verificationUrl) || (refreshedRow && refreshedRow.verificationUrl) || '')
+              if (hadLoginVerifyError && latestVerifyUrl) {
+                remember(setRowErrors, row.id, { ...currentRowError, actionUrl: latestVerifyUrl })
+              }
+              remember(setRecheckNotes, row.id, t(
+                'Still requires verification: make sure you completed every step in the browser signed into this exact Google account, then click "Verified, refresh status" again.',
+                '刚刷新仍需验证：请确认已在浏览器登录同一 Google 账号并完成了全部验证步骤，完成后再次点击「验证完成，刷新验证状态」。',
+              ))
+            } else if (snapshot.notSignedIn === true && hadLoginVerifyError) {
+              remember(setRowErrors, row.id, { ...currentRowError, needsReloginFallback: true })
+              remember(setRecheckNotes, row.id, t(
+                'No saved credential was found for this account yet. Click "Get new sign-in link" below to sign in again.',
+                '未检测到该账号已保存的登录凭据，请点击下方「重新获取授权链接」重新授权登录。',
+              ))
+            } else if (snapshot.status === 'error' && hadLoginVerifyError && snapshot.error) {
+              remember(setRecheckNotes, row.id, snapshot.error)
+            }
           }
         }).catch((error) => {
           setQuotas((prev) => ({ ...prev, [row.id]: { status: 'error', groups: [], error: messageOf(error) } }))
@@ -2743,7 +3468,9 @@ window.__ModuleLoader__.load({
           ticket: tickets[row.id],
           code: codes[row.id] || '',
           error: editorId === row.id ? null : (rowErrors[row.id] || null),
+          recheckNote: recheckNotes[row.id] || '',
           notice: rowNotices[row.id] || null,
+          onDismissError: () => { remember(setRowErrors, row.id, null); remember(setRecheckNotes, row.id, null) },
           onToggleQuota: () => toggleAccountQuota(row),
           onRefreshQuota: () => loadAccountQuota(row, true),
           onWarmup: supportsQuotaWarmup ? () => void warmupAccount(row) : undefined,

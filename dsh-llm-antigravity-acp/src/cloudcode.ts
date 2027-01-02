@@ -23,8 +23,10 @@ import { accountEnv, proxyUrlFromEnv, type AccountLayout } from './accounts.ts'
 import type { CatalogModel } from './catalog.ts'
 import { EFFORTS, type Effort } from './config.ts'
 import { decodeStoredCredential, readStoredCredential } from './credential.ts'
+import { extractGoogleErrorUrls, isAllowedGoogleUrl, sanitizeExtractedUrl } from './error-guide.ts'
 import { usageCommand, type CommandRunner, type LoginChannel } from './preflight.ts'
 import type { QuotaBucket, QuotaGroup } from './quota.ts'
+import { delay } from './util.ts'
 
 /** Normalized subscription tier of an Antigravity account. */
 export type SubscriptionTier = 'ULTRA' | 'PRO' | 'FREE' | 'ENTERPRISE'
@@ -1041,26 +1043,7 @@ export class VerificationRequiredError extends Error {
 }
 
 /**
- * Validate that an upstream verification link is an HTTPS Google URL.
- * @param value - candidate URL string.
- * @param options.excludeSupport - omit `support.google.com` help pages so a Learn-More link never shadows the verification URL.
- * @returns true when the URL is safe to expose on the account card.
- */
-function isAllowedVerificationUrl(value: unknown, options?: { excludeSupport?: boolean }): value is string {
-  if (typeof value !== 'string') return false
-  try {
-    const parsed = new URL(value)
-    if (parsed.protocol !== 'https:') return false
-    const host = parsed.hostname.toLowerCase()
-    if (options?.excludeSupport === true && host === 'support.google.com') return false
-    return host === 'google.com' || host.endsWith('.google.com')
-  } catch {
-    return false
-  }
-}
-
-/**
- * Read a Cloud Code 403 body for Google's account-verification demand.
+ * Read a Cloud Code 403 body or CLI stderr for Google's account-verification demand.
  * @param body - parsed JSON body or raw text.
  * @returns the message and link, or undefined when the body is not a verification demand.
  */
@@ -1070,10 +1053,9 @@ export function parseVerificationRequired(body: unknown): { message: string, ver
     try {
       data = JSON.parse(body)
     } catch {
-      if (!/VALIDATION_REQUIRED|verify your account/i.test(body)) return undefined
-      const link = /https:\/\/[^\s"'<>\\]+/.exec(body)
-      const url = link && isAllowedVerificationUrl(link[0], { excludeSupport: true }) ? link[0] : undefined
-      return { message: 'Verify your account to continue.', ...(url !== undefined ? { verificationUrl: url } : {}) }
+      if (!/VALIDATION_REQUIRED|verify your account|account verification is required/i.test(body)) return undefined
+      const { verificationUrl } = extractGoogleErrorUrls(body)
+      return { message: 'Verify your account to continue.', ...(verificationUrl !== undefined ? { verificationUrl } : {}) }
     }
   }
   const record = asRecord(data)
@@ -1084,13 +1066,139 @@ export function parseVerificationRequired(body: unknown): { message: string, ver
   const helpUrl = details
     .flatMap(d => (Array.isArray(d.links) ? d.links : []))
     .map(l => asRecord(l)?.url)
-    .find((u): u is string => isAllowedVerificationUrl(u, { excludeSupport: true }))
-  if (info === undefined && !/verify your account/i.test(String(error?.message ?? ''))) return undefined
+    .find((u): u is string => isAllowedGoogleUrl(u, { excludeSupport: true }))
+  if (info === undefined && !/verify your account|account verification is required/i.test(String(error?.message ?? ''))) return undefined
   const metadata = asRecord(info?.metadata)
-  const validationUrl = metadata?.validation_url
-  const url = isAllowedVerificationUrl(validationUrl) ? validationUrl : helpUrl
+  const validationUrl = typeof metadata?.validation_url === 'string' ? sanitizeExtractedUrl(metadata.validation_url) : undefined
+  const url = isAllowedGoogleUrl(validationUrl) ? validationUrl : (helpUrl !== undefined ? sanitizeExtractedUrl(helpUrl) : undefined)
   const message = String(metadata?.validation_error_message ?? error?.message ?? 'Verify your account to continue.')
   return { message, ...(url !== undefined ? { verificationUrl: url } : {}) }
+}
+
+/** Structured verification or eligibility blocker inside a 200 `loadCodeAssist` `ineligibleTiers` list. */
+type LoadCodeAssistBlocker =
+  | {
+    kind: 'verification_required'
+    message: string
+    verificationUrl?: string
+    learnMoreUrl?: string
+    raw: string
+  }
+  | {
+    kind: 'ineligible'
+    raw: string
+  }
+
+function parseLoadCodeAssistBlocker(body: unknown): LoadCodeAssistBlocker | undefined {
+  const data = asRecord(body)
+  if (data === undefined) return undefined
+  if (asRecord(data.currentTier) !== undefined || asRecord(data.paidTier) !== undefined) return undefined
+  const rawIneligible = Array.isArray(data.ineligibleTiers)
+    ? data.ineligibleTiers
+    : (Array.isArray(data.ineligible_tiers) ? data.ineligible_tiers : [])
+  const ineligible = rawIneligible.map(asRecord).filter((t): t is Record<string, unknown> => t !== undefined)
+  if (ineligible.length === 0) return undefined
+
+  for (const tier of ineligible) {
+    const reasonCode = String(tier.reasonCode ?? tier.reason_code ?? '').trim()
+    const reasonMessage = String(tier.reasonMessage ?? tier.reason_message ?? '').trim()
+    const validationErr = String(tier.validationErrorMessage ?? tier.validation_error_message ?? '').trim()
+    if (reasonCode === 'VALIDATION_REQUIRED' || /verify your account|account verification is required|VALIDATION_REQUIRED/i.test(`${reasonCode} ${reasonMessage} ${validationErr}`)) {
+      const rawUrl = tier.validationUrl ?? tier.validation_url
+      const cleanedUrl = typeof rawUrl === 'string' ? sanitizeExtractedUrl(rawUrl) : undefined
+      const verificationUrl = cleanedUrl !== undefined && isAllowedGoogleUrl(cleanedUrl, { excludeSupport: true }) ? cleanedUrl : undefined
+      const rawLearn = tier.validationLearnMoreUrl ?? tier.validation_learn_more_url
+      const cleanedLearn = typeof rawLearn === 'string' ? sanitizeExtractedUrl(rawLearn) : undefined
+      const learnMoreUrl = cleanedLearn !== undefined && isAllowedGoogleUrl(cleanedLearn, { allowAntigravity: true }) ? cleanedLearn : undefined
+      const message = validationErr || reasonMessage || 'Verify your account to continue.'
+      const raw = verificationUrl !== undefined
+        ? `${message} (${verificationUrl})`
+        : JSON.stringify(tier)
+      return {
+        kind: 'verification_required',
+        message,
+        ...(verificationUrl !== undefined ? { verificationUrl } : {}),
+        ...(learnMoreUrl !== undefined ? { learnMoreUrl } : {}),
+        raw,
+      }
+    }
+  }
+
+  const rawAllowed = Array.isArray(data.allowedTiers)
+    ? data.allowedTiers
+    : (Array.isArray(data.allowed_tiers) ? data.allowed_tiers : [])
+  if (rawAllowed.length === 0) {
+    const first = ineligible[0]!
+    const reasonCode = String(first.reasonCode ?? first.reason_code ?? '').trim()
+    const reasonMessage = String(first.reasonMessage ?? first.reason_message ?? '').trim()
+    const raw = [reasonCode, reasonMessage].filter(Boolean).join(': ') || JSON.stringify(first)
+    return { kind: 'ineligible', raw }
+  }
+  return undefined
+}
+
+function defaultOnboardTierId(body: unknown): string | undefined {
+  const data = asRecord(body)
+  if (data === undefined) return undefined
+  if (asRecord(data.currentTier) !== undefined || asRecord(data.paidTier) !== undefined) return undefined
+  const rawAllowed = Array.isArray(data.allowedTiers)
+    ? data.allowedTiers
+    : (Array.isArray(data.allowed_tiers) ? data.allowed_tiers : [])
+  const allowed = rawAllowed.map(asRecord).filter((t): t is Record<string, unknown> => t !== undefined)
+  if (allowed.length === 0) return undefined
+  const picked = allowed.find(t => t.isDefault === true || t.is_default === true)
+    ?? allowed.find(t => t.id === 'free-tier')
+    ?? allowed[0]
+  return typeof picked?.id === 'string' && picked.id.trim().length > 0 ? picked.id.trim() : undefined
+}
+
+async function onboardCloudCodeUser(options: {
+  accessToken: string
+  tierId: string
+  projectId?: string | undefined
+  useConsumerTrack: boolean
+  transport: CloudCodeTransport
+  unhealthyHosts: Map<string, number>
+  env?: NodeJS.ProcessEnv | undefined
+}): Promise<{ done: boolean; projectId?: string }> {
+  const payload: Record<string, unknown> = {
+    tierId: options.tierId,
+    metadata: { ideType: 'ANTIGRAVITY' },
+    ...(options.projectId !== undefined && options.projectId.length > 0
+      ? { cloudaicompanionProject: options.projectId }
+      : {}),
+  }
+  const maxAttempts = 4
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await postWithFallback(
+      '/v1internal:onboardUser',
+      options.accessToken,
+      payload,
+      options.transport,
+      options.unhealthyHosts,
+      options.env,
+      trackHeaders(options.useConsumerTrack),
+    )
+    if (res.status === 403) {
+      const verification = parseVerificationRequired(res.body)
+      if (verification !== undefined) throw new VerificationRequiredError(verification.message, verification.verificationUrl)
+      return { done: false }
+    }
+    if (res.status < 200 || res.status >= 300) return { done: false }
+    const data = asRecord(res.body)
+    if (data?.done === true) {
+      const resp = asRecord(data.response)
+      const proj = asRecord(resp?.cloudaicompanionProject)
+      const projectId = typeof proj?.id === 'string' && proj.id.trim().length > 0
+        ? proj.id.trim()
+        : (typeof resp?.cloudaicompanionProject === 'string' && resp.cloudaicompanionProject.trim().length > 0
+          ? resp.cloudaicompanionProject.trim()
+          : undefined)
+      return { done: true, ...(projectId !== undefined ? { projectId } : {}) }
+    }
+    if (attempt + 1 < maxAttempts) await delay(800)
+  }
+  return { done: false }
 }
 
 /**
@@ -1190,6 +1298,10 @@ export async function readSubscriptionPlan(options: {
     return undefined
   }
   if (loadRes.status < 200 || loadRes.status >= 300) return undefined
+  const blocker = parseLoadCodeAssistBlocker(loadRes.body)
+  if (blocker?.kind === 'verification_required') {
+    throw new VerificationRequiredError(blocker.message, blocker.verificationUrl)
+  }
   const tierInfo = parseLoadCodeAssist(loadRes.body)
   return {
     subscriptionTier: tierInfo.subscriptionTier,
@@ -1273,6 +1385,38 @@ export async function inspectCloudCodeAccount(options: {
   }
   if (loadRes.status === 401) {
     throw new Error('Antigravity OAuth token expired or revoked (HTTP 401)')
+  }
+
+  if (loadRes.status >= 200 && loadRes.status < 300) {
+    const blocker = parseLoadCodeAssistBlocker(loadRes.body)
+    if (blocker?.kind === 'verification_required') {
+      throw new VerificationRequiredError(blocker.message, blocker.verificationUrl)
+    }
+    const onboardTier = defaultOnboardTierId(loadRes.body)
+    if (onboardTier !== undefined) {
+      const onboarded = await onboardCloudCodeUser({
+        accessToken,
+        tierId: onboardTier,
+        useConsumerTrack,
+        transport,
+        unhealthyHosts,
+        env: options.env,
+      })
+      if (onboarded.done) {
+        const refreshedLoad = await postWithFallback(
+          '/v1internal:loadCodeAssist',
+          accessToken,
+          { metadata: { ideType: 'ANTIGRAVITY' } },
+          transport,
+          unhealthyHosts,
+          options.env,
+          trackHeaders(useConsumerTrack),
+        )
+        if (refreshedLoad.status >= 200 && refreshedLoad.status < 300) {
+          loadRes = refreshedLoad
+        }
+      }
+    }
   }
 
   const tierInfo = loadRes.status >= 200 && loadRes.status < 300

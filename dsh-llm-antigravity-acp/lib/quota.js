@@ -11,7 +11,7 @@
  * @module dsh-llm-antigravity-acp/quota
  */
 import { SYSTEM_ACCOUNT_ID } from "./accounts.js";
-import { AuthRejectedError, inspectCloudCodeAccount, VerificationRequiredError, } from "./cloudcode.js";
+import { AuthRejectedError, inspectCloudCodeAccount, parseVerificationRequired, VerificationRequiredError, } from "./cloudcode.js";
 import { readStoredCredentialRaw } from "./credential.js";
 import { hasFileSession } from "./credential-files.js";
 import { readVersion, syncOAuthToken, usageCommand } from "./preflight.js";
@@ -536,11 +536,24 @@ export class QuotaReader {
             return snapshot;
         }
         catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            const groups = this.cached.get(accountId)?.snapshot.groups ?? [];
+            const verification = parseVerificationRequired(message);
+            if (verification !== undefined) {
+                return {
+                    status: 'error',
+                    updatedAt: new Date().toISOString(),
+                    groups,
+                    error: verification.message,
+                    verificationRequired: true,
+                    ...(verification.verificationUrl !== undefined ? { verificationUrl: verification.verificationUrl } : {}),
+                };
+            }
             return {
                 status: 'error',
                 updatedAt: new Date().toISOString(),
-                groups: this.cached.get(accountId)?.snapshot.groups ?? [],
-                error: error instanceof Error ? error.message : String(error),
+                groups,
+                error: message,
             };
         }
     }

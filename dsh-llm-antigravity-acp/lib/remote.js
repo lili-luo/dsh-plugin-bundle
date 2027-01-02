@@ -31,11 +31,15 @@ function parseQuotaRequest(value) {
     if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.trim().length === 0)) {
         throw new TypeError('Invalid antigravity quota request.sessionId');
     }
+    const recheck = value.recheck;
+    if (recheck !== undefined && typeof recheck !== 'boolean')
+        throw new TypeError('Invalid antigravity quota request.recheck');
     return {
         ...force === undefined ? {} : { force },
         ...typeof accountId === 'string' ? { accountId: accountId.trim() } : {},
         ...typeof model === 'string' ? { model: model.trim() } : {},
         ...typeof sessionId === 'string' ? { sessionId: sessionId.trim() } : {},
+        ...recheck === undefined ? {} : { recheck },
     };
 }
 /**
@@ -461,11 +465,12 @@ export class AntigravityRemote extends TypertRemoteService {
      */
     quota(request) {
         const force = request?.force === true;
+        const recheck = request?.recheck === true;
         if (request?.accountId !== undefined)
-            return this.options.runtime.quotaFor(request.accountId, force);
+            return this.options.runtime.quotaFor(request.accountId, force, recheck ? { recheck: true } : undefined);
         if (request?.model !== undefined)
             return this.options.runtime.quotaForModel(request.model, force, request.sessionId);
-        return this.options.runtime.quotaFor(undefined, force);
+        return this.options.runtime.quotaFor(undefined, force, recheck ? { recheck: true } : undefined);
     }
     /**
      * Refresh the catalog of one or all accounts without sending a prompt.

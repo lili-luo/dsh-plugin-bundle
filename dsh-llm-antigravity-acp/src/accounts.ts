@@ -20,8 +20,10 @@ import type { AccountProfile, EngineMode } from './config.ts'
 import { decodeStoredCredential, hasDualChannelCredentials, readStoredCredential, readStoredCredentialRaw } from './credential.ts'
 import { hasFileSession } from './credential-files.ts'
 import { defaultHome, prepareHome, supportsUnifiedLogin, type CommandRunner, type LoginChannel } from './preflight.ts'
+import type { AccountErrorKind } from './error-guide.ts'
 
 export type { LoginChannel } from './preflight.ts'
+export type { AccountErrorKind } from './error-guide.ts'
 
 /** Id of the implicit account that reuses this machine's own login. */
 export const SYSTEM_ACCOUNT_ID = 'default'
@@ -243,6 +245,14 @@ export interface LoginResult {
   /** Both unified and legacy credentials exist in this account's storage. */
   dualChannel?: boolean
   error: string | undefined
+  /** Structured diagnosis category when sign-in failed. */
+  errorKind?: AccountErrorKind
+  /** Sanitized HTTPS Google verification/appeal URL extracted from the failure, when available. */
+  actionUrl?: string
+  /** Optional Google help / learn-more URL extracted from the failure. */
+  learnMoreUrl?: string
+  /** True when the underlying login ticket/process ended and a fresh authorization link is required. */
+  ticketExpired?: boolean
 }
 
 /** Account administration surface implemented by the runtime and exposed to the settings card. */
